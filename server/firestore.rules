@@ -1,0 +1,11 @@
+// Example for a dedicated tournament database. The API uses Admin SDK credentials.
+// If sharing a database, preserve existing collection-specific rules and remove any
+// wider allow statements covering playoffV2. Matching allow statements are additive.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /playoffV2/{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,9 @@
+*
+!package.json
+!package-lock.json
+!score-utils.mjs
+!vite.config.mjs
+!server.mjs
+!client/
+!server/
+!shared/

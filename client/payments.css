@@ -1,0 +1,258 @@
+.fee-switch,
+.fee-preview {
+  background: #f7f9fc;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-height: 50px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.fee-switch span {
+  width: 41px;
+  height: 24px;
+  background: #91a0b6;
+  border-radius: 30px;
+  padding: 3px;
+  margin-left: auto;
+}
+.fee-switch span:after {
+  content: "";
+  display: block;
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  background: white;
+  transition: transform 0.15s;
+  box-shadow: 0 1px 3px #111e3433;
+}
+.fee-switch[aria-pressed="true"] span {
+  background: var(--fire);
+}
+.fee-switch[aria-pressed="true"] span:after {
+  transform: translateX(17px);
+}
+.fee-fields {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+}
+.fee-fields label {
+  min-width: 0;
+}
+.fee-fields input {
+  padding-inline: 10px;
+}
+.fee-fields input:read-only {
+  background: var(--faint);
+}
+.fee-fields label:last-of-type,
+.fee-fields small {
+  grid-column: 1/-1;
+}
+.fee-fields textarea {
+  background: white;
+}
+.fee-preview {
+  background: #fff7f2;
+  border-color: #fee3ce;
+  line-height: 1.4;
+}
+.fee-preview svg,
+.fee-switch svg {
+  color: var(--action);
+}
+.fee-notice {
+  margin-bottom: 18px;
+}
+.fee-notice > button {
+  width: 100%;
+  gap: 14px;
+  padding: 14px var(--pad);
+}
+.fee-notice button > b {
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+}
+.fee-notice .wallet {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.fee-notice.settled .wallet {
+  background: #dff8ef;
+  color: #08775b;
+}
+.fee-notice.owing .wallet {
+  background: #ffecd8;
+  color: #ac4907;
+}
+.fee-notice.owing {
+  border-color: #f2d7b8;
+  background: #fffaf4;
+}
+.fee-notice button > svg {
+  color: var(--dim);
+}
+.fee-notice button[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+.fee-more {
+  padding: 0 var(--pad) 16px;
+  overflow-wrap: anywhere;
+}
+.fee-more p {
+  font-size: 14px;
+}
+.fee-more p.instructions {
+  white-space: pre-wrap;
+  color: var(--ink);
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.host-payments {
+  gap: 14px;
+}
+.host-payments .between {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.host-payments .text {
+  min-height: 36px;
+}
+.payment-summary {
+  display: grid;
+  gap: 12px;
+}
+.payment-summary strong {
+  font-size: 13px;
+}
+.payment-summary progress {
+  accent-color: #0a8c69;
+  height: 7px;
+  margin: 0;
+}
+.payment-summary progress::-webkit-progress-value {
+  background: #0a8c69;
+}
+.fee-totals {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.fee-totals > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.fee-totals b {
+  font-weight: 800;
+  font-size: clamp(18px, 5.2vw, 24px);
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.fee-totals div:first-child b {
+  color: #08775b;
+}
+.fee-totals div:last-child {
+  border-left: 1px solid var(--line);
+  padding-left: 16px;
+}
+.payment-controls.stack {
+  gap: 14px;
+  padding-bottom: 12px;
+}
+.payment-row {
+  border-top: 1px solid var(--line);
+  padding: 14px var(--pad);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.payment-row strong {
+  font-size: 15px;
+}
+.payment-row small {
+  font-size: 12px;
+}
+.payment-row .due-text {
+  color: #a04d0d;
+  font-weight: 700;
+}
+.payment-row .ready {
+  font-weight: 700;
+}
+.payment-row .icon-btn {
+  color: var(--sub);
+  height: 44px;
+}
+.payment-toggle {
+  border: 1px solid #d7dee9;
+  min-width: 92px;
+  min-height: 43px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: white;
+  color: var(--ink);
+  gap: 4px;
+  flex: none;
+}
+.payment-toggle.received {
+  color: #056447;
+  background: #e3f7f0;
+  border-color: #ccefe3;
+}
+.payment-toggle:disabled {
+  opacity: 0.65;
+}
+@media (max-width: 600px) {
+  .fee-notice {
+    margin-bottom: 14px;
+  }
+  .fee-notice > button {
+    padding-block: 12px;
+    gap: 10px;
+  }
+  .fee-notice button > b {
+    font-size: 17px;
+  }
+  .fee-notice .wallet {
+    width: 37px;
+    height: 37px;
+  }
+  .payment-row {
+    gap: 7px;
+  }
+  .payment-toggle {
+    min-width: 82px;
+  }
+  .payment-row .icon-btn {
+    width: 34px;
+  }
+  .fee-fields {
+    gap: 12px;
+  }
+  .fee-fields input[type="date"] {
+    padding-inline: 5px;
+    appearance: none;
+  }
+}
+@media (max-width: 370px) {
+  .fee-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .payment-row .avatar {
+    display: none;
+  }
+}

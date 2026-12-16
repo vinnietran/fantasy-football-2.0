@@ -1,0 +1,205 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // The original public leaderboard is a read-only historical archive.
+    match /teams/{id} { allow read: if true; }
+    match /scores/{id} { allow read: if true; }
+
+    function self(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function validName(value, limit) {
+      return value is string && value.size() > 0 && value.size() <= limit &&
+        value.trim() == value && !value.matches('.*[\\x00-\\x1f\\x7f].*');
+    }
+
+    function nameKey(value) {
+      return hashing.sha256(value.trim().lower()).toHexString().lower();
+    }
+
+    // A private dashboard index is created atomically with the member's entry.
+    match /users/{uid}/pools/{poolId} {
+      allow read: if self(uid);
+      allow create: if self(uid) && request.resource.data.keys().hasOnly(['joinedAt']) &&
+        request.resource.data.joinedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/pools/$(poolId)/entries/$(uid));
+    }
+
+    match /pools/{poolId} {
+      function poolPath() {
+        return /databases/$(database)/documents/pools/$(poolId);
+      }
+
+      function host() {
+        return request.auth != null && get(poolPath()).data.hostId == request.auth.uid;
+      }
+
+      function creatingAsHost() {
+        return request.auth != null && !exists(poolPath()) &&
+          getAfter(poolPath()).data.hostId == request.auth.uid;
+      }
+
+      function member() {
+        return request.auth != null &&
+          exists(/databases/$(database)/documents/pools/$(poolId)/entries/$(request.auth.uid));
+      }
+
+      function validFee(fee) {
+        return fee == null || (fee is map && fee.keys().hasOnly(['amountCents', 'dueDate']) &&
+          fee.amountCents is int && fee.amountCents > 0 && fee.amountCents <= 99999999 &&
+          fee.dueDate is string && (fee.dueDate == '' ||
+            fee.dueDate.matches('[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])')));
+      }
+
+      function amount(fee) {
+        return fee == null ? 0 : fee.amountCents;
+      }
+
+      function validPool(data) {
+        return data.keys().hasOnly(['name','hostId','hostName','season','slots','teams','locked','fee']) &&
+          validName(data.name, 64) && validName(data.hostName, 40) && data.season is int &&
+          data.slots is list && data.slots.size() == 14 &&
+          data.slots.hasOnly(['QB','RB','WR','TE','FLEX','K','DST']) &&
+          data.teams is list && data.teams.size() == 14 && data.teams.toSet().size() == 14 &&
+          data.teams.hasOnly([
+            'ARI','ATL','BAL','BUF','CAR','CHI','CIN','CLE','DAL','DEN','DET','GB','HOU','IND',
+            'JAX','KC','LAC','LAR','LV','MIA','MIN','NE','NO','NYG','NYJ','PHI','PIT','SEA',
+            'SF','TB','TEN','WAS'
+          ]) && data.locked == false && validFee(data.fee);
+      }
+
+      // Only the preview is public. A link cannot enumerate other tournaments.
+      allow get: if true;
+      allow create: if self(request.resource.data.hostId) && poolId.matches('[a-zA-Z0-9_-]{22}') &&
+        validPool(request.resource.data) &&
+        existsAfter(/databases/$(database)/documents/pools/$(poolId)/entries/$(request.auth.uid)) &&
+        existsAfter(/databases/$(database)/documents/pools/$(poolId)/private/field) &&
+        existsAfter(/databases/$(database)/documents/pools/$(poolId)/private/results) &&
+        existsAfter(/databases/$(database)/documents/pools/$(poolId)/private/ledger);
+      allow update: if self(resource.data.hostId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['locked', 'fee']) &&
+        request.resource.data.locked is bool && validFee(request.resource.data.fee) &&
+        (request.resource.data.locked ||
+          !getAfter(/databases/$(database)/documents/pools/$(poolId)/private/results).data.started) &&
+        (amount(resource.data.fee) == amount(request.resource.data.fee) ||
+          get(/databases/$(database)/documents/pools/$(poolId)/private/ledger).data.count == 0);
+
+      match /private/field {
+        allow get: if member();
+        allow create: if creatingAsHost() && request.resource.data.keys().hasOnly(['byId']) &&
+          request.resource.data.byId is map && request.resource.data.byId.size() >= 14;
+      }
+
+      function validResults(data) {
+        let pool = getAfter(poolPath()).data;
+        let rounds = ['wildcard', 'divisional', 'conference', 'superbowl'];
+        return data.keys().hasOnly(['scores','eliminations','started','instructions']) &&
+          data.instructions is string && data.instructions.size() <= 300 &&
+          data.scores is map && data.scores.keys().hasOnly(rounds) &&
+          data.scores.wildcard is map && data.scores.divisional is map &&
+          data.scores.conference is map && data.scores.superbowl is map &&
+          data.eliminations is map && data.eliminations.keys().hasOnly(pool.teams) &&
+          data.eliminations.values().hasOnly(rounds) && data.started is bool &&
+          (data.started ? pool.locked :
+            data.eliminations.size() == 0 && data.scores.wildcard.size() == 0 &&
+            data.scores.divisional.size() == 0 && data.scores.conference.size() == 0 &&
+            data.scores.superbowl.size() == 0);
+      }
+
+      match /private/results {
+        allow get: if member();
+        allow create: if creatingAsHost() && validResults(request.resource.data);
+        allow update: if host() && validResults(request.resource.data) &&
+          (!resource.data.started || request.resource.data.started);
+      }
+
+      match /entries/{uid} {
+        // The invite flow must be able to check for a missing personal entry.
+        allow get: if self(uid) || member();
+        allow list: if member();
+        allow create: if self(uid) && !getAfter(poolPath()).data.locked &&
+          request.resource.data.keys().hasOnly(['id', 'name', 'teamName', 'ready']) &&
+          request.resource.data.id == uid && request.resource.data.ready == false &&
+          validName(request.resource.data.name, 40) && validName(request.resource.data.teamName, 40) &&
+          getAfter(/databases/$(database)/documents/pools/$(poolId)/names/$(nameKey(request.resource.data.teamName))).data.uid == uid &&
+          existsAfter(/databases/$(database)/documents/users/$(uid)/pools/$(poolId));
+        allow update: if self(uid) && !getAfter(poolPath()).data.locked &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ready']) &&
+          request.resource.data.ready == true &&
+          existsAfter(/databases/$(database)/documents/pools/$(poolId)/picks/$(uid));
+      }
+
+      match /names/{key} {
+        allow get: if request.auth != null;
+        allow create: if self(request.resource.data.uid) &&
+          request.resource.data.keys().hasOnly(['uid']) &&
+          key == nameKey(getAfter(/databases/$(database)/documents/pools/$(poolId)/entries/$(request.auth.uid)).data.teamName);
+      }
+
+      // Rules have no loops. Return an ineligible club for a mismatched slot
+      // so a single set comparison enforces both eligibility and team coverage.
+      function teamAt(byId, slots, ids, i) {
+        let p = byId[ids[i]];
+        let slot = slots[i];
+        return p.id == ids[i] && (slot == 'FLEX' ? p.pos in ['RB','WR','TE'] : slot == p.pos)
+          ? p.team : '';
+      }
+
+      function validRoster(ids) {
+        let pool = getAfter(poolPath()).data;
+        let slots = pool.slots;
+        let byId = get(/databases/$(database)/documents/pools/$(poolId)/private/field).data.byId;
+        return !pool.locked && ids is list && ids.size() == 14 && [
+          teamAt(byId,slots,ids,0), teamAt(byId,slots,ids,1), teamAt(byId,slots,ids,2),
+          teamAt(byId,slots,ids,3), teamAt(byId,slots,ids,4), teamAt(byId,slots,ids,5),
+          teamAt(byId,slots,ids,6), teamAt(byId,slots,ids,7), teamAt(byId,slots,ids,8),
+          teamAt(byId,slots,ids,9), teamAt(byId,slots,ids,10), teamAt(byId,slots,ids,11),
+          teamAt(byId,slots,ids,12), teamAt(byId,slots,ids,13)
+        ].toSet() == pool.teams.toSet();
+      }
+
+      match /picks/{uid} {
+        allow get: if self(uid) && member();
+        allow read: if host() || (member() && get(poolPath()).data.locked);
+        allow create, update: if self(uid) && member() &&
+          request.resource.data.keys().hasOnly(['picks']) &&
+          getAfter(/databases/$(database)/documents/pools/$(poolId)/entries/$(uid)).data.ready &&
+          validRoster(request.resource.data.picks);
+      }
+
+      // Both sides of a payment change must be present in the same transaction.
+      function balancedLedger(next, previous) {
+        let payment = /databases/$(database)/documents/pools/$(poolId)/payments/$(next.memberId);
+        return next.keys().hasOnly(['count', 'memberId']) && next.memberId is string &&
+          next.count is int && next.count >= 0 &&
+          ((!exists(payment) && existsAfter(payment) && next.count == previous.count + 1) ||
+           (exists(payment) && !existsAfter(payment) && next.count == previous.count - 1));
+      }
+
+      match /private/ledger {
+        allow get: if host();
+        allow create: if creatingAsHost() && request.resource.data.keys().hasOnly(['count']) &&
+          request.resource.data.count == 0;
+        allow update: if host() && balancedLedger(request.resource.data, resource.data);
+      }
+
+      match /payments/{uid} {
+        function recorded(delta) {
+          let ledger = /databases/$(database)/documents/pools/$(poolId)/private/ledger;
+          let next = getAfter(ledger).data;
+          return next.memberId == uid && next.count == get(ledger).data.count + delta;
+        }
+
+        allow get: if self(uid) && member();
+        allow read: if host();
+        allow create: if host() && get(poolPath()).data.fee != null &&
+          amount(getAfter(poolPath()).data.fee) == amount(get(poolPath()).data.fee) &&
+          exists(/databases/$(database)/documents/pools/$(poolId)/entries/$(uid)) &&
+          request.resource.data.keys().hasOnly(['paidAt']) &&
+          request.resource.data.paidAt == request.time && recorded(1);
+        allow delete: if host() && recorded(-1);
+      }
+    }
+  }
+}

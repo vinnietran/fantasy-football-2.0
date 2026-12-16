@@ -1,0 +1,464 @@
+import { test, expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const emulators = process.env.VITE_FIREBASE_EMULATORS === "1";
+const poolName = "January Invitational";
+const paymentInstructions = "Include your team name in the memo.";
+const feeDue = (page) => page.getByRole("button", { name: /Entry fee due/i });
+const feePaid = (page) => page.getByRole("button", { name: /Entry fee paid/i });
+const instructionsField = (page) =>
+  page.getByRole("textbox", { name: "Payment instructions", exact: true });
+
+async function signOut(page) {
+  await button(page, "My tournaments").click();
+  await button(page, "Sign out").click();
+  await expect(button(page, "Sign in")).toBeVisible();
+}
+
+async function signUp(page, name) {
+  await page.getByLabel("Your name", { exact: true }).fill(name);
+  await page.getByLabel("Email address").fill(`${randomUUID()}@example.test`);
+  await page.getByLabel("Password").fill("mobile-test-only");
+  await button(page, "Create account").click();
+}
+
+async function fillEntryFee(page) {
+  await page.getByLabel("Entry fee (USD)", { exact: true }).fill("25.50");
+  await page.getByLabel("Due date", { exact: true }).fill("2031-01-07");
+  await instructionsField(page).fill(paymentInstructions);
+}
+
+async function createPool(host, { trackFees = false } = {}) {
+  const ports = new Set();
+  if (emulators) host.on("request", (request) => ports.add(new URL(request.url()).port));
+  // Keep copied invitations and reminders in the mock even after reloading.
+  await host.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async writeText(value) {
+          this.copied = value;
+        },
+      },
+    });
+  });
+  await host.goto("/");
+  await expect(host.getByRole("heading", { name: "Past season" })).toBeVisible();
+  await button(host, "Create tournament").click();
+  await host.getByLabel("Tournament name").fill(poolName);
+  await host.getByLabel("Your team name").fill("Host Team");
+  if (trackFees) {
+    await button(host, "Track entry fees").click();
+    await fillEntryFee(host);
+  }
+  await button(host, "Choose playoff teams").click();
+  await expect(button(host, "Set roster")).toBeDisabled();
+  await button(host, "Use 2025 field").click();
+  await expect(host.getByText("14 / 14 selected")).toBeVisible();
+  await button(host, "Set roster").click();
+  await button(host, "Remove FLEX").click();
+  await expect(button(host, "Continue")).toBeDisabled();
+  await button(host, "Add QB").click();
+  await button(host, "Continue").click();
+  await signUp(host, "Pool Host");
+  const invitation = host.getByRole("dialog", { name: "Invite players" });
+  await expect(invitation).toBeVisible();
+  if (emulators) {
+    // A local API fallback must not silently pass as an SDK test.
+    expect(ports).toContain("19099"); // Auth
+    expect(ports).toContain("18185"); // Firestore
+  }
+  const text = await invitation.getByLabel("Invitation text").inputValue();
+  expect(text).toContain(poolName);
+  if (trackFees) {
+    expect(text).toContain("$25.50");
+    expect(text).not.toContain(paymentInstructions);
+  }
+  const link = text.trim().split("\n").at(-1);
+  expect(new URL(link).origin).toEqual(new URL(host.url()).origin);
+  expect(link).toMatch(/\/join\/[\w-]+$/);
+  await button(invitation, "Copy invitation").click();
+  expect(await host.evaluate(() => navigator.clipboard.copied)).toBe(text);
+  await button(invitation, "Copy link only").click();
+  expect(await host.evaluate(() => navigator.clipboard.copied)).toBe(link);
+  await button(invitation, "Close").click();
+  return link;
+}
+
+async function joinPool(page, link, name, { trackFees = false } = {}) {
+  if (link) await page.goto(link);
+  await expect(page.getByRole("heading", { name: "Join tournament" })).toBeVisible();
+  await expect(page.getByText("3 QB", { exact: true })).toBeVisible();
+  await expect(page.getByText("2 Flex", { exact: true })).toBeVisible();
+  if (trackFees) {
+    await expect(page.getByRole("main")).toContainText("$25.50");
+    await expect(page.getByRole("main")).not.toContainText(paymentInstructions);
+  }
+  await signUp(page, name);
+  await page.getByLabel("Your team name").fill(name + " Team");
+  if (trackFees) await expect(page.getByRole("main")).not.toContainText(paymentInstructions);
+  await button(page, "Join tournament").click();
+  await expect(page.getByRole("heading", { name: "My roster" })).toBeVisible();
+  await expect(button(page, "Invite players")).toHaveCount(0);
+  await expect(button(page, "Host")).toHaveCount(0);
+}
+
+async function checkTeamConflict(picker, choice, team, existingPick, slot) {
+  await expect(choice).toContainText("Team used");
+  await expect(choice).toBeEnabled();
+  await choice.click();
+  const warning = picker.getByRole("alert");
+  await expect(warning).toBeInViewport();
+  await expect(warning).toContainText(team + " already used");
+  await expect(warning).toContainText(existingPick);
+  await expect(warning).toContainText(new RegExp("slot " + slot + "\\b", "i"));
+}
+
+test("a host shares one link with two players and returning members skip signup", async ({
+  page: host,
+  browser,
+}) => {
+  const link = await test.step("Create a pool with three quarterback slots", () =>
+    createPool(host));
+  // Each invited player has separate cookies and IndexedDB storage.
+  const first = await browser.newPage();
+  const second = await browser.newPage();
+  try {
+    await test.step("Join from independent mobile sessions", async () => {
+      await Promise.all([joinPool(first, link, "Alex"), joinPool(second, link, "Sam")]);
+    });
+
+    const replacement =
+      await test.step("Explain a duplicate and allow a same-slot replacement", async () => {
+        const picker = first.getByRole("dialog", { name: "Select QB" });
+        const search = picker.getByRole("searchbox");
+        const bills = picker.getByRole("button", { name: /BUF · QB/ });
+        await button(first, "Select QB · Slot 1").click();
+        await search.fill("Buffalo Bills");
+        const original = await bills.first().locator("strong").innerText();
+        await bills.first().click();
+
+        await button(first, "Select QB · Slot 2").click();
+        await search.fill("Buffalo Bills");
+        await expect(bills.filter({ hasText: original })).toContainText("Team used");
+        const alternate = bills.filter({ hasNotText: original }).first();
+        await checkTeamConflict(picker, alternate, "Buffalo Bills", original, 1);
+        await search.fill("Green Bay Packers");
+        await expect(picker.getByRole("alert")).not.toBeVisible();
+        await expect(picker.getByRole("button", { name: /GB · QB/ }).first()).toBeVisible();
+        await button(picker, "Close").click();
+        await expect(button(first, "Select QB · Slot 2")).toBeVisible();
+        await expect(first.getByRole("progressbar")).toHaveAttribute("value", "1");
+
+        await button(first, "Change " + original + " · Slot 1").click();
+        await search.fill("Buffalo Bills");
+        await expect(alternate).not.toContainText("Team used");
+        const next = await alternate.locator("strong").innerText();
+        await alternate.click();
+        await expect(button(first, "Change " + next + " · Slot 1")).toBeVisible();
+        await expect(second.getByRole("progressbar")).toHaveAttribute("value", "0");
+        return next;
+      });
+
+    await test.step("Reuse the link without duplicating an entry or gaining host privileges", async () => {
+      await first.goto(link);
+      await expect(first.getByRole("heading", { name: /^(My roster|Leaderboard)$/ })).toBeVisible();
+      await expect(first.getByRole("heading", { name: "Join tournament" })).toHaveCount(0);
+      await expect(button(first, "Create account")).toHaveCount(0);
+      await expect(button(first, "Invite players")).toHaveCount(0);
+      await expect(button(first, "Host")).toHaveCount(0);
+      await button(first.getByRole("navigation"), "My roster").click();
+      await expect(first.getByRole("progressbar")).toHaveAttribute("value", "1");
+      await expect(button(first, "Change " + replacement + " · Slot 1")).toBeVisible();
+    });
+
+    await test.step("The host sees three teams and can reopen the original invitation", async () => {
+      if (emulators) await expect(host.getByText("3 teams", { exact: true })).toBeVisible();
+      await host.reload();
+      await expect(host.getByRole("heading", { name: "Leaderboard" })).toBeVisible();
+      await expect(host.getByText("3 teams", { exact: true })).toBeVisible();
+      for (const name of ["Host Team", "Alex Team", "Sam Team"]) {
+        await expect(host.getByRole("button", { name: new RegExp(name) })).toHaveCount(1);
+      }
+      await button(host, "Invite players").click();
+      // On mobile browsers without clipboard support the exact URL is selected.
+      await host.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", { value: undefined });
+      });
+      await button(host, "Copy link only").click();
+      const selected = await host
+        .getByLabel("Invitation text")
+        .evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd));
+      expect(selected).toBe(link);
+      await button(host.getByRole("dialog"), "Close").click();
+    });
+
+    await test.step("Only the host can lock rosters and close the invitation", async () => {
+      await button(host, "Host").click();
+      await button(host, "Lock rosters").click();
+      await button(host, "Confirm lock").click();
+      await expect(button(host, "Reopen registration")).toBeVisible();
+      await expect(button(host, "Invite players")).toHaveCount(0);
+      await first.goto(link);
+      await button(first.getByRole("navigation"), "My roster").click();
+      await expect(first.getByText(/Rosters are locked/)).toBeVisible();
+      await expect(button(first, "Reopen registration")).toHaveCount(0);
+      await signOut(second);
+      await second.goto(link);
+      await expect(second.getByRole("heading", { name: "Entries closed" })).toBeVisible();
+      await expect(button(second, "Join tournament")).toHaveCount(0);
+    });
+  } finally {
+    await Promise.all([first.close(), second.close()]);
+  }
+});
+
+test("switching accounts in the same tab clears the host's permissions", async ({ page }) => {
+  const link = await createPool(page);
+  await signOut(page);
+  // Return via history so both accounts use the same running client, with no hard reload.
+  await page.goBack();
+  await joinPool(page, null, "Taylor");
+  await button(page, "Standings").click();
+  await expect(page.getByText("2 teams", { exact: true })).toBeVisible();
+  await page.goto(link);
+  await expect(page.getByRole("heading", { name: "Leaderboard" })).toBeVisible();
+  await expect(button(page, "Host")).toHaveCount(0);
+});
+
+async function checkTotals(payments, paid, collected, outstanding) {
+  await expect(payments.getByText(`${paid} of 3 paid`)).toBeVisible();
+  await expect(payments.getByRole("progressbar", { name: "Paid entries" })).toHaveAttribute(
+    "value",
+    String(paid),
+  );
+  await expect(payments).toContainText("Collected" + collected);
+  await expect(payments).toContainText("Outstanding" + outstanding);
+}
+
+test("a host can mark an entry paid and reverse a mistake without exposing other members' statuses", async ({
+  page: host,
+  browser,
+}) => {
+  const link = await createPool(host, { trackFees: true });
+  const alex = await browser.newPage();
+  const sam = await browser.newPage();
+  const payments = host.getByRole("dialog", { name: "Payments", exact: true });
+  try {
+    await test.step("Show the fee before joining and instructions only to members", async () => {
+      await Promise.all([
+        joinPool(alex, link, "Alex", { trackFees: true }),
+        joinPool(sam, link, "Sam", { trackFees: true }),
+      ]);
+      await expect(feeDue(alex)).toContainText("Jan 7, 2031");
+      await feeDue(alex).click();
+      await expect(alex.getByText(paymentInstructions)).toBeVisible();
+      await feeDue(alex).click();
+      await expect(alex.getByText(paymentInstructions)).not.toBeVisible();
+      await button(alex, "Standings").click();
+      await expect(feeDue(alex)).toBeVisible();
+      await expect(button(alex, "Manage payments")).toHaveCount(0);
+    });
+
+    await test.step("Copy a private reminder with the correct fee, date and tournament", async () => {
+      await host.reload();
+      await button(host, "Host").click();
+      await button(host, "Manage payments").click();
+      await checkTotals(payments, 0, "$0", "$76.50");
+      await button(payments, "Reminder for Alex").click();
+      const reminder = host.getByRole("dialog", { name: "Payment reminder" });
+      const text = await reminder.getByLabel("Payment reminder", { exact: true }).inputValue();
+      for (const part of [
+        "Hi Alex",
+        poolName,
+        "$25.50",
+        "Jan 7, 2031",
+        paymentInstructions,
+        host.url(),
+      ]) {
+        expect(text).toContain(part);
+      }
+      expect(text).not.toContain("Sam Team");
+      await button(reminder, "Copy reminder").click();
+      expect(await host.evaluate(() => navigator.clipboard.copied)).toBe(text);
+      await button(reminder, "Back to payments").click();
+    });
+
+    await test.step("Change only Alex's status and verify it after a refresh", async () => {
+      await button(payments, "Mark Alex paid").click();
+      await expect(button(payments, "Mark Alex unpaid")).toBeVisible();
+      await expect(button(payments, "Mark Sam paid")).toBeVisible();
+      await expect(button(payments, "Reminder for Alex")).toHaveCount(0);
+      await checkTotals(payments, 1, "$25.50", "$51");
+      await button(payments, "Paid 1").click();
+      await expect(button(payments, "Mark Sam paid")).toHaveCount(0);
+      await expect(button(payments, "Mark Alex unpaid")).toBeVisible();
+      await button(payments, "All 3").click();
+      await button(payments, "Close").click();
+      await button(host, "Edit entry fee").click();
+      const editor = host.getByRole("dialog", { name: "Edit entry fee" });
+      await expect(editor.getByLabel("Entry fee (USD)", { exact: true })).not.toBeEditable();
+      await expect(button(editor, "Remove entry fee")).toHaveCount(0);
+      await button(editor, "Close").click();
+      await button(host, "Manage payments").click();
+      if (emulators) await expect(feePaid(alex)).toBeVisible();
+      await Promise.all([alex.reload(), sam.reload()]);
+      await expect(feePaid(alex)).toBeVisible();
+      await expect(feeDue(sam)).toBeVisible();
+      await expect(feePaid(sam)).toHaveCount(0);
+      const alexRow = sam.getByRole("button", { name: /Alex Team/ });
+      await expect(alexRow).toBeVisible();
+      await expect(alexRow).not.toHaveAccessibleName(/\b(paid|unpaid|due)\b/i);
+      await expect(sam.getByRole("button", { name: /Mark .+ (un)?paid/i })).toHaveCount(0);
+    });
+
+    await test.step("Require confirmation to reverse the payment", async () => {
+      await button(payments, "Mark Alex unpaid").click();
+      const undo = host.getByRole("dialog", { name: "Undo payment?" });
+      await expect(undo).toContainText("Alex Team");
+      await button(undo, "Confirm unpaid").click();
+      await expect(button(payments, "Mark Alex paid")).toBeVisible();
+      await checkTotals(payments, 0, "$0", "$76.50");
+      await button(payments, "Close").click();
+      if (emulators) await expect(feeDue(alex)).toBeVisible();
+      await alex.reload();
+      await expect(feeDue(alex)).toBeVisible();
+      await expect(feePaid(alex)).toHaveCount(0);
+    });
+  } finally {
+    await Promise.all([alex.close(), sam.close()]);
+  }
+});
+
+test("a host can enable payment tracking later and update the deadline", async ({ page }) => {
+  await createPool(page);
+  await expect(feeDue(page)).toHaveCount(0);
+  await button(page, "Host").click();
+  await button(page, "Set entry fee").click();
+  await fillEntryFee(page);
+  await button(page, "Save entry fee").click();
+  await button(page, "Edit entry fee").click();
+  const deadline = page.getByLabel("Due date", { exact: true });
+  await expect(deadline).toHaveValue("2031-01-07");
+  await deadline.fill("2031-01-14");
+  await button(page, "Save entry fee").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText(/Due Jan 14, 2031/)).toBeVisible();
+  await page.reload();
+  await button(page, "Host").click();
+  await button(page, "Edit entry fee").click();
+  await expect(deadline).toHaveValue("2031-01-14");
+  await expect(instructionsField(page)).toHaveValue(paymentInstructions);
+  await button(page, "Remove entry fee").click();
+  await button(page, "Confirm removal").click();
+  await expect(button(page, "Set entry fee")).toBeVisible();
+  await button(page, "Standings").click();
+  await expect(feeDue(page)).toHaveCount(0);
+});
+
+test("the host can import a round, fill a missing score and retire a team without erasing points", async ({
+  page,
+}) => {
+  await createPool(page);
+  await button(page.getByRole("navigation"), "My roster").click();
+  await expect(button(page, "Submit roster · 0/14")).toBeDisabled();
+
+  // Pick from the live catalog so the test survives changes to player names.
+  const clubs = [
+    "BUF",
+    "NE",
+    "PHI",
+    "DEN",
+    "JAX",
+    "LAR",
+    "SEA",
+    "PIT",
+    "CHI",
+    "SF",
+    "CAR",
+    "HOU",
+    "GB",
+    "LAC",
+  ];
+  let quarterback;
+  await test.step("Choose one eligible pick for each NFL team", async () => {
+    for (const [i, team] of clubs.entries()) {
+      await page.getByRole("button", { name: new RegExp(`^Select .+ · Slot ${i + 1}$`) }).click();
+      const picker = page.getByRole("dialog");
+      await picker.getByRole("searchbox").fill(team);
+      const choice = picker.getByRole("button", { name: new RegExp(`\\b${team} · `) }).first();
+      if (!i) quarterback = await choice.locator("strong").innerText();
+      await choice.click();
+    }
+  });
+
+  await test.step("A kicker reserves its team when replacing an existing defense", async () => {
+    const defense = button(page, "Change Chargers Defense · Slot 14");
+    await defense.click();
+    const picker = page.getByRole("dialog");
+    await picker.getByRole("searchbox").fill("Green Bay Packers");
+    const choice = picker.getByRole("button", { name: /Packers Defense/ });
+    await checkTeamConflict(picker, choice, "Green Bay Packers", "Packers Kicking", 13);
+    await button(picker, "Close").click();
+    await expect(defense).toBeVisible();
+    await expect(button(page, "Change Packers Kicking · Slot 13")).toBeVisible();
+  });
+
+  await test.step("Submit the unchanged roster and lock entries", async () => {
+    await button(page, "Submit roster · 14/14").click();
+    await expect(page.getByRole("heading", { name: "Leaderboard" })).toBeVisible();
+    await button(page, "Host").click();
+    await expect(page.getByText("1 of 1 rosters submitted")).toBeVisible();
+    await button(page, "Lock rosters").click();
+    await button(page, "Confirm lock").click();
+  });
+
+  const qb = page.getByLabel(quarterback + " points");
+  const defense = page.getByLabel("Chargers Defense points");
+  const kicker = page.getByLabel("Packers Kicking points");
+  await test.step("Use actual scores, keep blanks editable and eliminate Buffalo", async () => {
+    await page.getByLabel("Import BankrollSZN CSV").setInputFiles({
+      name: "wildcard.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        [
+          "player,team,pos,proj_fpts,actual_fpts",
+          `"${quarterback}",BUF,QB,99,20.26`,
+          "LAC DST,LAC,DST,99,-2",
+          "GB K,GB,K,99,",
+        ].join("\n"),
+      ),
+    });
+    await expect(qb).toHaveValue("20.26");
+    await expect(defense).toHaveValue("-2");
+    await expect(kicker).toHaveValue("");
+    await kicker.fill("7");
+    await page.getByText("Eliminated teams (0)").click();
+    await button(page, "Buffalo Bills").click();
+    await button(page, "Publish Wild Card scores").click();
+    await expect(page.getByText("Wild Card saved")).toBeVisible();
+    await expect(button(page, "Reopen registration")).toHaveCount(0);
+  });
+
+  await test.step("Publish the next round and verify saved totals after refresh", async () => {
+    await page.getByLabel("Round").selectOption("divisional");
+    await expect(qb).toHaveCount(0);
+    await expect(defense).toHaveValue("");
+    await defense.fill("12");
+    await button(page, "Publish Divisional scores").click();
+    await expect(page.getByText("Divisional saved")).toBeVisible();
+    await page.reload();
+    const entry = page.getByRole("button", { name: /Host Team/ });
+    await expect(entry).toContainText("37.26");
+    await page.getByLabel("Round").selectOption("wildcard");
+    await expect(entry).toContainText("25.26");
+    await page.getByLabel("Round").selectOption("divisional");
+    await expect(entry).toContainText("12.00");
+    await entry.click();
+    const roster = page.getByRole("dialog", { name: "Team roster" });
+    await expect(roster.getByRole("button", { name: /BUF · QB/ })).toContainText("Out");
+    await roster.getByLabel("Round").selectOption("wildcard");
+    await expect(roster.getByRole("button", { name: /BUF · QB/ })).toContainText("20.26");
+  });
+});
