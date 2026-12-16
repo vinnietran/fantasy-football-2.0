@@ -32,9 +32,21 @@ Each player sees their own fee on **Standings** and **My roster**. Tap the remin
 
 ### Score a round
 
-Use the [BankrollSZN NFL results](https://bankrollszn.com/dfs-results?sport=NFL) CSV for the correct date and slate. Select **Host**, choose the round, import, review and publish. For split slates, import each file into the same round before publishing. Only matching rows replace values. Check conflicting or missing picks, including kickers and single-game slates. Use the score fields for BankrollSZN corrections. Leave any score unavailable from BankrollSZN blank. A blank is distinct from a score of zero.
+1. After locking the tournament, open **Host → Scoring**, choose the round and tap **Connect BankrollSZN**. Sign in with your BankrollSZN account and return to the same tab. Only the host needs to connect.
+2. Choose the Sunday for the completed NFL slate. If multiple draft groups share a date, enter the relevant DraftKings slate ID. Tap **Fetch scores**. The connector uses [BankrollSZN’s NFL results](https://bankrollszn.com/nfl-dfs-results) for completed Classic contests. Results can arrive the following morning. Kickers, individual games and the Super Bowl may have no Classic results.
+3. Review the matches and missing picks. **Apply scores** fills blanks in the draft. To update a different existing value, review the changes and select **Replace existing scores**. Fetch additional slates separately if needed. Empty, conflicting or unmatched results leave existing values alone. A reported zero counts as a score.
+4. The [BankrollSZN results CSV](https://bankrollszn.com/dfs-results?sport=NFL) is still available for split slates and corrections. CSV imports use player, team, position and actual_fpts and replace matching draft values. Both paths ignore projections. Leave any score unavailable from BankrollSZN blank.
+5. Mark eliminated clubs in the round of their loss. Verify the scores and choose **Publish**. Each publication replaces the selected round. Previously earned points remain and eliminated clubs cannot score in later rounds. The hosted app listens for updates. The local Node version checks every 25 seconds.
 
-The parser uses player, team, position and actual_fpts. It ignores projections. Mark clubs eliminated in the round of their loss. Previously published points remain and the club cannot receive points in later rounds. Reopen a round to correct it. Each publication replaces that round. The hosted app listens for live updates. The local Node version checks every 25 seconds. There is no scheduled collector or external scoring fallback.
+#### Connector setup
+
+Endzone calls the [official BankrollSZN connector](https://bankrollszn.com/connect) from the host’s browser. It requests the [read-only NFL results tool](https://glama.ai/mcp/connectors/com.bankrollszn/bankrollszn/tools/invoke_dfs_results) once per distinct eligible team, up to 14 calls per fetch, to accommodate the free plan’s 20-row response limit. The provider receives the date, optional slate ID and NFL team filters. Participant names, payment information and tournament IDs stay in Endzone. Fetches are host-initiated. No scores are published automatically.
+
+The public OAuth client IDs in `client/bankroll-auth.js` cover both production Firebase Hosting origins and the two local development origins on port 8080. Use **http://127.0.0.1:8080** or **http://localhost:8080** for local testing. For another origin, register its exact `/bankrollszn/callback` URL with BankrollSZN for a public authorization code client with S256 PKCE and set `VITE_BANKROLL_CLIENT_ID` before building. Never put a secret or bearer token in a Vite variable. Sign-in requires a secure browser context, which includes localhost.
+
+The pending request and round draft stay in session storage during authorization. The callback consumes them once and verifies the host, state and expiration. Access tokens stay in memory. Use **Disconnect** to forget the connection locally. A reload, sign-out or expired grant requires reconnecting. To revoke account access, use BankrollSZN’s account controls.
+
+The automated tests simulate the OAuth and MCP responses. For a live check, connect in a test tournament, select a completed Classic slate containing a rostered pick and compare its preview with BankrollSZN before publishing.
 
 ### Rosters
 

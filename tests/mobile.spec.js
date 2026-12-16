@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const emulators = process.env.VITE_FIREBASE_EMULATORS === "1";
@@ -357,9 +357,7 @@ test("a host can enable payment tracking later and update the deadline", async (
   await expect(feeDue(page)).toHaveCount(0);
 });
 
-test("the host can import a round, fill a missing score and retire a team without erasing points", async ({
-  page,
-}) => {
+async function fillRoster(page) {
   await createPool(page);
   await button(page.getByRole("navigation"), "My roster").click();
   await expect(button(page, "Submit roster · 0/14")).toBeDisabled();
@@ -381,17 +379,34 @@ test("the host can import a round, fill a missing score and retire a team withou
     "GB",
     "LAC",
   ];
-  let quarterback;
+  const picks = {};
   await test.step("Choose one eligible pick for each NFL team", async () => {
     for (const [i, team] of clubs.entries()) {
       await page.getByRole("button", { name: new RegExp(`^Select .+ · Slot ${i + 1}$`) }).click();
       const picker = page.getByRole("dialog");
       await picker.getByRole("searchbox").fill(team);
       const choice = picker.getByRole("button", { name: new RegExp(`\\b${team} · `) }).first();
-      if (!i) quarterback = await choice.locator("strong").innerText();
+      picks[team] = await choice.locator("strong").innerText();
       await choice.click();
     }
   });
+  return picks;
+}
+
+async function submitAndLock(page) {
+  await button(page, "Submit roster · 14/14").click();
+  await expect(page.getByRole("heading", { name: "Leaderboard" })).toBeVisible();
+  await button(page, "Host").click();
+  await expect(page.getByText("1 of 1 rosters submitted")).toBeVisible();
+  await button(page, "Lock rosters").click();
+  await button(page, "Confirm lock").click();
+  await expect(button(page, "Reopen registration")).toBeVisible();
+}
+
+test("the host can import a round, fill a missing score and retire a team without erasing points", async ({
+  page,
+}) => {
+  const { BUF: quarterback } = await fillRoster(page);
 
   await test.step("A kicker reserves its team when replacing an existing defense", async () => {
     const defense = button(page, "Change Chargers Defense · Slot 14");
@@ -405,14 +420,7 @@ test("the host can import a round, fill a missing score and retire a team withou
     await expect(button(page, "Change Packers Kicking · Slot 13")).toBeVisible();
   });
 
-  await test.step("Submit the unchanged roster and lock entries", async () => {
-    await button(page, "Submit roster · 14/14").click();
-    await expect(page.getByRole("heading", { name: "Leaderboard" })).toBeVisible();
-    await button(page, "Host").click();
-    await expect(page.getByText("1 of 1 rosters submitted")).toBeVisible();
-    await button(page, "Lock rosters").click();
-    await button(page, "Confirm lock").click();
-  });
+  await test.step("Submit the unchanged roster and lock entries", () => submitAndLock(page));
 
   const qb = page.getByLabel(quarterback + " points");
   const defense = page.getByLabel("Chargers Defense points");
@@ -460,5 +468,153 @@ test("the host can import a round, fill a missing score and retire a team withou
     await expect(roster.getByRole("button", { name: /BUF · QB/ })).toContainText("Out");
     await roster.getByLabel("Round").selectOption("wildcard");
     await expect(roster.getByRole("button", { name: /BUF · QB/ })).toContainText("20.26");
+  });
+});
+
+async function mockBankroll(page, origin, browserName) {
+  const provider = "https://mcp.bankrollszn.com";
+  const callback = new URL("/bankrollszn/callback", origin);
+  const headers = {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version",
+  };
+  const mock = { rows: {}, calls: [] };
+  // Intercept the whole provider origin. Unexpected paths and methods fail closed.
+  await page.context().route(provider + "/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname === "/authorize" && request.method() === "GET") {
+      mock.authorization = Object.fromEntries(url.searchParams);
+      callback.search = new URLSearchParams({
+        code: "fake",
+        state: mock.authorization.state,
+        iss: provider,
+      });
+      // WebKit's Playwright driver rejects route.fulfill with a 3xx status.
+      if (browserName === "webkit") {
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<script>location.replace(${JSON.stringify(callback.href)})</script>`,
+        });
+      }
+      return route.fulfill({ status: 302, headers: { Location: callback.href } });
+    }
+    if (!["/token", "/mcp"].includes(url.pathname)) return route.abort();
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    if (request.method() !== "POST") return route.abort();
+    if (url.pathname === "/token") {
+      mock.grant = Object.fromEntries(new URLSearchParams(request.postData()));
+      return route.fulfill({
+        headers,
+        json: { access_token: "fake-token", token_type: "Bearer", expires_in: 3600 },
+      });
+    }
+    if (request.headers().authorization !== "Bearer fake-token") return route.abort();
+    const message = request.postDataJSON();
+    mock.calls.push(message);
+    const reply = (result) =>
+      route.fulfill({ headers, json: { jsonrpc: "2.0", id: message.id, result } });
+    if (message.method === "initialize") {
+      return reply({
+        protocolVersion: "2025-11-25",
+        capabilities: { tools: {} },
+        serverInfo: { name: "results-fixture", version: "1" },
+      });
+    }
+    if (message.method === "notifications/initialized")
+      return route.fulfill({ status: 202, headers });
+    if (message.method !== "tools/call") return route.abort();
+    const players = mock.rows[message.params.arguments.team] ?? [];
+    return reply({ content: [{ type: "text", text: JSON.stringify({ players }) }] });
+  });
+  await page
+    .context()
+    .addCookies([
+      { name: "mock_bankroll", value: "1", url: origin, httpOnly: true, sameSite: "Lax" },
+    ]);
+  return mock;
+}
+
+test("BankrollSZN sign-in and score preview only update the host's draft", async ({
+  page,
+  baseURL,
+  browserName,
+}) => {
+  const mock = await mockBankroll(page, baseURL, browserName);
+  const picks = await fillRoster(page);
+  await submitAndLock(page);
+  mock.rows = {
+    BUF: [{ player: picks.BUF, team: "BUF", pos: "QB", actual_fpts: 20.26 }],
+    NE: [{ player: picks.NE, team: "NE", pos: "QB", actual_fpts: 0 }],
+    LAC: [{ player: "LAC DST", team: "LAC", pos: "DST", actual_fpts: -2 }],
+  };
+  const score = (team) => page.getByLabel(picks[team] + " points", { exact: true });
+  await test.step("Return from authorization to the same tournament with the draft intact", async () => {
+    const tournament = page.url();
+    await score("PHI").fill("4.5");
+    await score("NE").fill("1");
+    await button(page, "Connect BankrollSZN").click();
+    await expect(page.getByLabel("Slate date")).toBeVisible();
+    await expect(page).toHaveURL(tournament);
+    const client = {
+      client_id: "playwright_client",
+      redirect_uri: baseURL + "/bankrollszn/callback",
+    };
+    expect(mock.grant).toMatchObject({ ...client, grant_type: "authorization_code", code: "fake" });
+    expect(mock.authorization).toMatchObject({
+      ...client,
+      response_type: "code",
+      state: expect.any(String),
+      code_challenge_method: "S256",
+      code_challenge: createHash("sha256").update(mock.grant.code_verifier).digest("base64url"),
+    });
+    await expect(score("PHI")).toHaveValue("4.5");
+  });
+
+  await test.step("Preview one NFL results query per team before applying scores", async () => {
+    const date = "2026-12-13";
+    await page.getByLabel("Slate date").fill(date);
+    await expect(page.getByLabel("Slate ID")).toHaveValue("");
+    await button(page, "Fetch scores").click();
+    await expect(button(page, "Apply scores")).toBeVisible();
+    const panel = page.getByRole("region", { name: "BankrollSZN scores" });
+    await expect(panel.getByText("BankrollSZN", { exact: true })).toBeVisible();
+    await expect(panel.getByRole("status")).toContainText("3 of 14 scores matched");
+    const [init, ready, ...calls] = mock.calls;
+    expect(init).toMatchObject({ method: "initialize", params: { protocolVersion: "2025-11-25" } });
+    expect(ready.method).toBe("notifications/initialized");
+    expect(calls.map((c) => c.params.arguments.team).sort()).toEqual(Object.keys(picks).sort());
+    for (const { method, params } of calls) {
+      expect(method).toBe("tools/call");
+      expect(params.name).toBe("invoke_dfs_results");
+      expect(params.arguments).toEqual({
+        sport: "nfl",
+        view: "players",
+        team: params.arguments.team,
+        date,
+        limit: 20,
+      });
+    }
+    await expect(score("BUF")).toHaveValue("");
+    await expect(score("NE")).toHaveValue("1");
+    const replace = panel.getByRole("checkbox", { name: "Replace 1 existing score" });
+    await expect(replace).not.toBeChecked();
+    await replace.check();
+    await button(page, "Apply scores").click();
+    await expect(score("BUF")).toHaveValue("20.26");
+    await expect(score("NE")).toHaveValue("0");
+    await expect(score("LAC")).toHaveValue("-2");
+    await expect(score("GB")).toHaveValue("");
+    await expect(score("PHI")).toHaveValue("4.5");
+    await expect(page.getByText(/BankrollSZN scores applied to the draft/)).toBeVisible();
+  });
+
+  await test.step("Confirm the round has not been published", async () => {
+    await expect(button(page, "Publish Wild Card scores")).toBeEnabled();
+    await page.reload();
+    await button(page, "Host").click();
+    await expect(button(page, "Reopen registration")).toBeVisible();
+    await expect(score("BUF")).toHaveValue("");
   });
 });

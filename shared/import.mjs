@@ -21,6 +21,7 @@ const teamAliases = new Map(
 );
 const positionAliases = new Map(
   Object.entries({
+    D: "DST",
     DEF: "DST",
     DEFENSE: "DST",
     PK: "K",
@@ -28,12 +29,20 @@ const positionAliases = new Map(
   }),
 );
 
-function selectionKey(name, team, pos) {
+export function teamCode(team) {
   const club = team.trim().toUpperCase();
+  return teamAliases.get(club) ?? club;
+}
+
+export function positionCode(pos) {
   const code = pos.toUpperCase().replace(/[^A-Z]/g, "");
-  const position = positionAliases.get(code) ?? code;
+  return positionAliases.get(code) ?? code;
+}
+
+function selectionKey({ name, team, pos }) {
+  const position = positionCode(pos);
   const unit = position === "K" || position === "DST";
-  return `${teamAliases.get(club) ?? club}:${position}:${unit ? "" : nameKey(name)}`;
+  return `${teamCode(team)}:${position}:${unit ? "" : nameKey(name)}`;
 }
 
 function nameKey(name) {
@@ -64,16 +73,17 @@ function readResults(text) {
       throw new Error(`Invalid CSV row ${index + 2}. Expected ${columns.length} columns.`);
     }
     return {
-      key: selectionKey(row[name], row[team], row[pos]),
       name: row[name].trim(),
+      team: row[team].trim(),
+      pos: row[pos].trim(),
       actual: row[actual].trim(),
     };
   });
 }
 
 // A blank means the source has no score. Only an explicit zero scores zero.
-function actualCents(value) {
-  if (value === "") return null;
+export function actualCents(value) {
+  if (value === "" || value === null) return null;
   if (!/^[+-]?(?:\d+|\d*\.\d{1,2}0*)$/.test(value)) return NaN;
   const cents = Math.round(Number(value) * 100);
   return Number.isSafeInteger(cents) ? cents : NaN;
@@ -98,15 +108,19 @@ function resolveRows(rows, kicking) {
 }
 
 export function parseResults(text, players) {
+  return matchResults(readResults(text), players);
+}
+
+export function matchResults(rows, players) {
   // Multiple lineups can share a pick. Match each distinct selection once.
   const selections = new Map();
   for (const player of new Map(players.map((p) => [p.id, p])).values()) {
-    const key = selectionKey(player.name, player.team, player.pos);
+    const key = selectionKey(player);
     if (!selections.has(key)) selections.set(key, { picks: [], rows: [] });
     selections.get(key).picks.push(player);
   }
-  for (const row of readResults(text)) {
-    selections.get(row.key)?.rows.push(row);
+  for (const row of rows) {
+    selections.get(selectionKey(row))?.rows.push(row);
   }
 
   const scores = [];

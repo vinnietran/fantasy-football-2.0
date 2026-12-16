@@ -1,0 +1,71 @@
+.bankroll,
+.bankroll form,
+.bankroll-preview {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.bankroll {
+  margin: 0 var(--pad) 18px;
+  padding: 16px;
+  background: #f6f8fb;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  scroll-margin-top: 82px;
+}
+.bankroll p {
+  font-size: 14px;
+}
+.bankroll .text {
+  min-height: 32px;
+}
+.slate-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 10px;
+}
+.slate-fields input {
+  background: white;
+  min-width: 0;
+  width: 100%;
+  padding: 9px;
+}
+.bankroll-preview {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.bankroll-results {
+  font-size: 14px;
+  margin-top: 10px;
+  max-height: 35dvh;
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+}
+.bankroll-results .between {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.bankroll-results b {
+  white-space: nowrap;
+}
+.bankroll-replace {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+.bankroll-replace input {
+  width: 20px;
+  min-height: 20px;
+  height: 20px;
+  accent-color: var(--action);
+}
+@media (max-width: 390px) {
+  .slate-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bankroll button {
+    padding-inline: 9px;
+    font-size: 14px;
+  }
+}

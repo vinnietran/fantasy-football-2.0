@@ -24,6 +24,7 @@ import { Roster } from "./roster";
 import { Manage } from "./manage";
 import { FeeNotice } from "./payments";
 import { Modal } from "./ui";
+import { takeCallback, completeAuthorization } from "./bankroll-auth";
 
 const initialTab = () =>
   location.pathname === "/teams.html"
@@ -43,6 +44,8 @@ function App() {
   const [teamId, setTeam] = useState(() => new URLSearchParams(location.search).get("teamId"));
   const [athleteId, setAthlete] = useState(null);
   const [message, say] = useState("");
+  const [access, setAccess] = useState(null);
+  const returning = useRef(null);
   const timer = useRef();
   const seq = useRef(0);
   function toast(value) {
@@ -109,13 +112,34 @@ function App() {
   }
   useEffect(() => {
     let disposed = false;
+    const callback = takeCallback();
     refreshUser()
-      .then((data) => {
+      .then(async (data) => {
         if (disposed) return;
-        if (location.pathname === "/" && !teamId && data.tournaments.length) {
+        const context = callback?.context;
+        if (
+          context &&
+          data.user?.id === context.hostId &&
+          data.tournaments.some(
+            (pool) => pool.id === context.poolId && pool.hostId === data.user.id,
+          )
+        ) {
+          let error;
+          try {
+            setAccess(await completeAuthorization(callback, data.user.id));
+          } catch (err) {
+            error = err.message;
+          }
+          if (disposed) return;
+          history.replaceState(null, "", "/t/" + context.poolId);
+          returning.current = { ...context, error };
+          setTab("manage");
+        } else if (location.pathname === "/" && !teamId && data.tournaments.length) {
           const id = data.tournaments[0].id;
           history.replaceState(null, "", "/t/" + id);
         }
+        if (callback && !returning.current)
+          toast(callback.error || "Reconnect BankrollSZN from the host account.");
         load();
       })
       .catch((err) => fail(err.message));
@@ -226,6 +250,8 @@ function App() {
   };
   const logout = async () => {
     try {
+      setAccess(null);
+      returning.current = null;
       session(await request("/logout", {}));
       open("archive");
       toast("Signed out");
@@ -391,7 +417,16 @@ function App() {
                 )}
                 {tab === "manage" && host && (
                   <div className="columns">
-                    <Manage t={t} save={save} invite={() => show("invite")} athletes={athletes} />
+                    <Manage
+                      key={t.id}
+                      t={t}
+                      save={save}
+                      invite={() => show("invite")}
+                      athletes={athletes}
+                      returning={returning}
+                      access={access?.hostId === user.id ? access : null}
+                      disconnect={() => setAccess(null)}
+                    />
                     <aside>{rightInfo}</aside>
                   </div>
                 )}

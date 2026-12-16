@@ -10,14 +10,21 @@ const options = {
   host: "127.0.0.1",
   port,
   strictPort: true,
-  headers: {
-    // Keep all browser traffic local without intercepting Firestore's streaming responses.
-    "Content-Security-Policy": `default-src 'self'; connect-src 'self' ${connections}; img-src 'self' data:; style-src 'self' 'unsafe-inline'`,
-  },
 };
 
-// Never fetch the real historical tournament during an automated test.
-function mockArchive(server) {
+function testMiddleware(server) {
+  // Only the connector test sets this cookie, after installing its route mocks.
+  // Other tests stay local without intercepting Firestore's streaming responses.
+  server.middlewares.use((req, res, next) => {
+    const mock = req.headers.cookie?.split("; ").includes("mock_bankroll=1");
+    const provider = mock ? "https://mcp.bankrollszn.com" : "";
+    res.setHeader(
+      "Content-Security-Policy",
+      `default-src 'self'; connect-src 'self' ${connections} ${provider}; img-src 'self' data:; style-src 'self' 'unsafe-inline'`,
+    );
+    next();
+  });
+  // Never fetch the real historical tournament during an automated test.
   server.middlewares.use("/api/archive", (_req, res) => {
     res.setHeader("Content-Type", "application/json");
     res.end(
@@ -43,10 +50,10 @@ function mockArchive(server) {
 
 const plugins = [
   {
-    name: "test-archive",
+    name: "test-isolation",
     enforce: "pre",
-    configureServer: mockArchive,
-    configurePreviewServer: mockArchive,
+    configureServer: testMiddleware,
+    configurePreviewServer: testMiddleware,
   },
 ];
 if (emulators) {

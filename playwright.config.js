@@ -24,6 +24,7 @@ export default defineConfig({
     url: emulators ? baseURL : baseURL + "/api/me",
     reuseExistingServer: false,
     env: {
+      VITE_BANKROLL_CLIENT_ID: "playwright_client",
       VITE_FIREBASE_HOSTING: emulators ? "1" : "0",
       VITE_FIREBASE_EMULATORS: emulators ? "1" : "0",
       PLAYOFF_STORE: "local",
