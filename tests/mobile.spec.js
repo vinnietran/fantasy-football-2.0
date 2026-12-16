@@ -480,6 +480,7 @@ async function mockBankroll(page, origin, browserName) {
     "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version",
   };
   const mock = { rows: {}, calls: [] };
+  let callsToday = 80;
   // Intercept the whole provider origin. Unexpected paths and methods fail closed.
   await page.context().route(provider + "/**", async (route) => {
     const request = route.request();
@@ -526,14 +527,17 @@ async function mockBankroll(page, origin, browserName) {
       return route.fulfill({ status: 202, headers });
     if (message.method !== "tools/call") return route.abort();
     if (message.params.name !== "dfs_results") return route.abort();
-    const { team, date } = message.params.arguments;
-    const rows = mock.rows[team] ?? [];
+    const { team, date, position } = message.params.arguments;
+    const rows = mock.rows[position ? team + "." + position : team] ?? [];
+    const truncated = team === "DEN" && !position;
+    callsToday++;
     const results = {
       sport: "nfl",
       date,
       view: "players",
-      rows_total: rows.length,
-      truncated_by_plan: false,
+      rows_total: rows.length + (truncated ? 1 : 0),
+      truncated_by_plan: truncated,
+      usage: { daily_limit: 100, calls_today: callsToday, questions_left_today: 100 - callsToday },
       data: rows.map((row) => ({ slate_id: "157848", ...row })),
     };
     return reply({ content: [{ type: "text", text: JSON.stringify(results) }] });
@@ -557,6 +561,13 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
   mock.rows = {
     BUF: [{ player: picks.BUF, team: "BUF", pos: "QB", proj: 12.1, actual: 20.26 }],
     NE: [{ player: picks.NE, team: "NE", pos: "QB", proj: 9, actual: 0 }],
+    DEN: Array.from({ length: 20 }, (_, i) => ({
+      player: "Receiver " + i,
+      team: "DEN",
+      pos: "WR",
+      actual: 10,
+    })),
+    "DEN.RB": [{ player: picks.DEN, team: "DEN", pos: "RB", actual: 3.5 }],
     LAC: [{ player: "LAC DST", team: "LAC", pos: "DST", proj: 7, actual: -2 }],
   };
   const score = (team) => page.getByLabel(picks[team] + " points", { exact: true });
@@ -582,13 +593,15 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
     await expect(score("PHI")).toHaveValue("4.5");
   });
 
+  const panel = page.getByRole("region", { name: "BankrollSZN scores" });
   await test.step("Preview one NFL results query per team before applying scores", async () => {
     const date = "2026-12-13";
     await page.getByLabel("Slate date").fill(date);
     await expect(page.getByLabel("Slate ID")).toHaveValue("");
+    await expect(panel).toContainText("14 requests");
     await button(page, "Fetch scores").click();
     await expect(button(page, "Apply scores")).toBeVisible();
-    const panel = page.getByRole("region", { name: "BankrollSZN scores" });
+    await expect(panel).toContainText("6 of 100 requests left");
     await expect(panel.getByText("BankrollSZN", { exact: true })).toBeVisible();
     await expect(panel.getByRole("status")).toContainText("3 of 14 scores matched");
     const [init, ready, ...calls] = mock.calls;
@@ -609,12 +622,46 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
     }
     await expect(score("BUF")).toHaveValue("");
     await expect(score("NE")).toHaveValue("1");
+  });
+
+  await test.step("Block requests over budget and reuse the original results", async () => {
+    const requests = mock.calls.length;
+    const slate = page.getByLabel("Slate ID");
+    await slate.fill("157849");
+    await expect(button(page, "Fetch scores")).toBeDisabled();
+    await expect(button(page, "Apply scores")).toHaveCount(0);
+    await slate.fill("");
+    await button(page, "Use saved results").click();
+    await expect(panel.getByRole("status")).toContainText("3 of 14 scores matched");
+    await expect(panel).toContainText("6 of 100 requests left");
+    expect(mock.calls).toHaveLength(requests);
+  });
+
+  await test.step("Use one extra request for the missing position on a limited team", async () => {
+    await expect(panel).toContainText("No results on this slate for");
+    await expect(panel).toContainText("limited the team results for DEN");
+    await button(page, "Check missing positions · 1 request").click();
+    await expect(panel.getByRole("status")).toContainText("4 of 14 scores matched");
+    await expect(panel).toContainText("5 of 100 requests left");
+    const checks = mock.calls.filter((call) => call.params?.arguments?.position);
+    expect(checks).toHaveLength(1);
+    expect(checks[0].params.arguments).toMatchObject({
+      team: "DEN",
+      position: "RB",
+      slate_id: "157848",
+    });
+    await expect(button(page, "Check missing positions · 1 request")).toHaveCount(0);
+    await expect(score("DEN")).toHaveValue("");
+  });
+
+  await test.step("Apply only the matched scores to the draft", async () => {
     const replace = panel.getByRole("checkbox", { name: "Replace 1 existing score" });
     await expect(replace).not.toBeChecked();
     await replace.check();
     await button(page, "Apply scores").click();
     await expect(score("BUF")).toHaveValue("20.26");
     await expect(score("NE")).toHaveValue("0");
+    await expect(score("DEN")).toHaveValue("3.5");
     await expect(score("LAC")).toHaveValue("-2");
     await expect(score("GB")).toHaveValue("");
     await expect(score("PHI")).toHaveValue("4.5");

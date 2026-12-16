@@ -39,7 +39,7 @@ export function positionCode(pos) {
   return positionAliases.get(code) ?? code;
 }
 
-function selectionKey({ name, team, pos }) {
+export function selectionKey({ name, team, pos }) {
   const position = positionCode(pos);
   const unit = position === "K" || position === "DST";
   return `${teamCode(team)}:${position}:${unit ? "" : nameKey(name)}`;

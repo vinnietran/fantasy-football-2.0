@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchScores, reviewScores } from "../client/bankroll-scores.js";
+import { fetchScores, reviewScores, scorePlan } from "../client/bankroll-scores.js";
 
 const access = { token: "test", expires: Date.now() + 60000 };
 const date = "2026-01-18";
@@ -18,7 +18,8 @@ function mock(calls, answer) {
     if (method === "initialize") result = { protocolVersion: "2025-11-25" };
     else {
       calls.push(params.arguments);
-      const table = answer(params.arguments.team);
+      const table = answer(params.arguments.team, params.arguments.position);
+      if (table instanceof Response) return table;
       result = { structuredContent: Array.isArray(table) ? { players: table } : table };
     }
     return Response.json({ jsonrpc: "2.0", id, result });
@@ -132,4 +133,186 @@ test("Validation, cancellation and failed team requests never expose a partial b
   assert.deepEqual(calls, []);
   await assert.rejects(fetchScores({ date, access, players, fetcher }), /actual/);
   assert.equal(calls.length, 2);
+});
+
+test("reuse checked teams within this connection and slate, rematching current picks", async () => {
+  const calls = [];
+  const fetcher = mock(calls, (team) =>
+    team === "BUF"
+      ? [
+          { player: "Quarter Back", team, pos: "QB", actual: 21 },
+          { player: "Wide Receiver", team, pos: "WR", actual: calls.length },
+        ]
+      : [],
+  );
+  const options = { access: { ...access }, date, players: [players[0]], fetcher };
+  assert.equal(scorePlan(options).requests, 1);
+  await fetchScores(options);
+  const more = { ...options, players: [...players, players[1]] };
+  assert.equal(scorePlan(more).requests, 1);
+  const result = await fetchScores(more);
+  assert.deepEqual(result.scores, { q: 21, w: 1 });
+  assert.deepEqual(result.empty, ["SEA"]);
+  assert.equal(result.followUps, 0);
+  assert.equal(scorePlan(more).requests, 0);
+  const offline = async () => {
+    throw new Error("Unexpected network call");
+  };
+  assert.deepEqual(await fetchScores({ ...more, fetcher: offline }), result);
+  assert.equal(scorePlan({ ...more, slateId: "11" }).requests, 2);
+  assert.equal(scorePlan({ ...more, date: "2026-01-25" }).requests, 2);
+  assert.equal(scorePlan({ ...more, access: { ...access } }).requests, 2);
+  const refreshed = await fetchScores({ ...more, mode: "refresh" });
+  assert.equal(refreshed.scores.w, 3);
+  assert.deepEqual(
+    calls.map((c) => c.team),
+    ["BUF", "SEA", "BUF", "SEA"],
+  );
+});
+
+test("only check missing positions on capped teams once and never import a partial kicking total", async () => {
+  const calls = [];
+  const fetcher = mock(calls, (team, position) => {
+    if (position === "WR")
+      return [
+        { player: "Wide Receiver", team, pos: "WR", actual: 0 },
+        { player: "Other Receiver", team, pos: "WR", actual: 10.2 },
+      ];
+    if (position === "K")
+      return [
+        { player: "Kicker A", team, pos: "K", actual: 7 },
+        { player: "Kicker B", team, pos: "K", actual: 2 },
+      ];
+    return {
+      truncated_by_plan: true,
+      data:
+        team === "BUF"
+          ? [{ player: "Quarter Back", team, pos: "QB", actual: null }]
+          : [
+              { player: "Kicker A", team, pos: "K", actual: 7 },
+              { player: "SEA DST", team, pos: "DST", actual: -1 },
+            ],
+    };
+  });
+  const options = {
+    access: { ...access },
+    date,
+    players: [...players, { ...players[1], id: "w2", name: "Other Receiver" }],
+    fetcher,
+  };
+  const first = await fetchScores(options);
+  assert.deepEqual(first.scores, { d: -1 });
+  assert.equal(first.followUps, 2);
+  assert.equal(calls.length, 2);
+  const complete = await fetchScores({ ...options, mode: "positions" });
+  assert.equal(complete.followUps, 0);
+  assert.deepEqual(complete.scores, { d: -1, w: 0, w2: 10.2, k: 9 });
+  assert.deepEqual(complete.missing, ["Quarter Back"]);
+  assert.deepEqual(await fetchScores({ ...options, mode: "positions" }), complete);
+  assert.deepEqual(
+    calls.slice(2).map(({ team, position }) => [team, position]),
+    [
+      ["BUF", "WR"],
+      ["SEA", "K"],
+    ],
+  );
+});
+
+test("do not spend further requests if the account lacks enough calls for the batch", async () => {
+  for (const usage of [
+    { questions_left_today: 0 },
+    { daily_limit: 100, calls_today: 100 },
+    { questions_left_today: 4, calls_today: 100 },
+  ]) {
+    const calls = [];
+    const options = {
+      access: { ...access },
+      date,
+      players,
+      fetcher: mock(calls, () => ({ data: [], usage })),
+    };
+    await assert.rejects(fetchScores(options), /Too few/);
+    assert.equal(scorePlan(options).remaining, 0);
+    assert.equal(scorePlan(options).requests, 1);
+    await assert.rejects(fetchScores(options), /Too few/);
+    assert.equal(calls.length, 1);
+    const saved = { ...options, players: players.slice(0, 2) };
+    assert.deepEqual((await fetchScores(saved)).empty, ["BUF"]);
+    await assert.rejects(fetchScores({ ...saved, mode: "refresh" }), /Too few/);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("budget includes follow-ups and still allows a completed preview on the last call", async () => {
+  const calls = [];
+  const options = {
+    date,
+    players,
+    access: { ...access },
+    fetcher: mock(calls, () => ({
+      data: [],
+      truncated_by_plan: true,
+      usage: { daily_limit: 100, questions_left_today: 2 - calls.length },
+    })),
+  };
+  const result = await fetchScores(options);
+  assert.equal(result.followUps, 4);
+  assert.equal(scorePlan(options).remaining, 0);
+  await assert.rejects(fetchScores({ ...options, mode: "positions" }), /Too few/);
+  assert.deepEqual(await fetchScores(options), result);
+  assert.equal(calls.length, 2);
+});
+
+test("stop at a 429 and resume on host retry without re-fetching successful teams", async () => {
+  const calls = [];
+  const options = {
+    date,
+    players,
+    access: { ...access },
+    fetcher: mock(calls, () => (calls.length === 2 ? new Response(null, { status: 429 }) : [])),
+  };
+  await assert.rejects(fetchScores(options), { code: "rate_limit" });
+  assert.equal(scorePlan(options).requests, 1);
+  assert.equal(calls.length, 2);
+  await fetchScores(options);
+  assert.deepEqual(
+    calls.map((c) => c.team),
+    ["BUF", "SEA", "SEA"],
+  );
+});
+
+test("reject follow-ups for a different slate or position without corrupting saved scores", async () => {
+  const calls = [];
+  const options = {
+    date,
+    access: { ...access },
+    players: players.slice(0, 2),
+    fetcher: mock(calls, (team, position) => {
+      if (!position)
+        return {
+          slate_id: "555",
+          rows_total: 21,
+          data: [{ player: "Quarter Back", pos: "QB", actual: 15, team }],
+        };
+      return {
+        slate_id: calls.length === 2 ? "777" : "555",
+        data: [{ player: "Wide Receiver", team, pos: "TE", actual: 4 }],
+      };
+    }),
+  };
+  const original = await fetchScores(options);
+  assert.equal(original.followUps, 1);
+  await assert.rejects(fetchScores({ ...options, mode: "positions" }), /wrong slate/);
+  assert.equal(calls[1].slate_id, "555");
+  await assert.rejects(fetchScores({ ...options, mode: "positions" }), /different position/);
+  assert.deepEqual(await fetchScores(options), original);
+});
+
+test("cap this connection at 100 requests if usage metadata is unavailable", async () => {
+  const calls = [];
+  const options = { date, access: { ...access }, players, fetcher: mock(calls, () => []) };
+  for (let i = 0; i < 50; i++) await fetchScores({ ...options, slateId: String(i) });
+  assert.equal(scorePlan(options).remaining, 0);
+  await assert.rejects(fetchScores(options), /Too few/);
+  assert.equal(calls.length, 100);
 });

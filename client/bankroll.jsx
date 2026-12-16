@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleCheck, Download, Link2, RefreshCw } from "lucide-react";
 import { beginAuthorization } from "./bankroll-auth";
-import { fetchScores, reviewScores } from "./bankroll-scores";
+import { fetchScores, reviewScores, scorePlan } from "./bankroll-scores";
 import { labels } from "./model";
 import "./bankroll.css";
+
+const cost = (n) => n + (n === 1 ? " request" : " requests");
 
 export function Bankroll({ t, round, access, disconnect, players, points, lost, restored, apply }) {
   const [date, pickDate] = useState(restored?.date ?? "");
@@ -43,18 +45,19 @@ export function Bankroll({ t, round, access, disconnect, players, points, lost, 
       setBusy("");
     }
   }
-  async function fetchSlate(event) {
-    event.preventDefault();
+  const query = { date, slateId: slate.trim(), players, access };
+  const plan = scorePlan(query);
+  const overBudget = plan.requests > plan.remaining;
+  const saved = plan.total > 0 && plan.requests === 0;
+  async function fetchSlate(mode) {
     if (busy || !access) return;
     reset();
     setBusy("Connecting…");
     const current = (controller.current = new AbortController());
     try {
       const data = await fetchScores({
-        date,
-        slateId: slate.trim(),
-        players,
-        access,
+        ...query,
+        mode,
         signal: current.signal,
         progress: ({ team, current, total }) =>
           setBusy("Checking " + team + " · " + current + "/" + total),
@@ -99,7 +102,12 @@ export function Bankroll({ t, round, access, disconnect, players, points, lost, 
           {busy || "Connect BankrollSZN"}
         </button>
       ) : (
-        <form onSubmit={fetchSlate}>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            fetchSlate("teams");
+          }}
+        >
           <div className="slate-fields">
             <label>
               Slate date
@@ -133,17 +141,38 @@ export function Bankroll({ t, round, access, disconnect, players, points, lost, 
             Use the Sunday for {labels[round]}. Enter a slate ID to select a specific DraftKings
             group.
           </small>
-          <div className="row">
-            <button className="secondary grow" disabled={!!busy || !players.length}>
-              {busy ? <RefreshCw /> : <Download />}
-              {busy || "Fetch scores"}
-            </button>
-            {busy && (
-              <button type="button" className="text" onClick={() => controller.current?.abort()}>
-                Cancel
-              </button>
-            )}
+          <div className="bankroll-usage">
+            {!busy && !preview && <b>{cost(plan.requests)}</b>}
+            <span>
+              {plan.reported
+                ? plan.remaining + " of " + plan.limit + " requests left today"
+                : "Free plan · " + cost(plan.limit) + " per day"}
+            </span>
           </div>
+          {!busy && overBudget && (
+            <small>
+              Too few requests left to check all teams. Use a results CSV or wait for the daily
+              reset.
+            </small>
+          )}
+          {!preview && (
+            <div className="row">
+              <button className="secondary grow" disabled={!!busy || !players.length || overBudget}>
+                {busy ? <RefreshCw /> : <Download />}
+                {busy || (saved ? "Use saved results" : "Fetch scores")}
+              </button>
+              {busy && (
+                <button type="button" className="text" onClick={() => controller.current?.abort()}>
+                  Cancel
+                </button>
+              )}
+            </div>
+          )}
+          {saved && !busy && plan.total <= plan.remaining && (
+            <button type="button" className="text" onClick={() => fetchSlate("refresh")}>
+              Refresh from BankrollSZN · {cost(plan.total)}
+            </button>
+          )}
           {!players.length && <small>No eligible selections for this round.</small>}
         </form>
       )}
@@ -157,10 +186,26 @@ export function Bankroll({ t, round, access, disconnect, players, points, lost, 
           <strong role="status">
             {Object.keys(preview.scores).length} of {players.length} scores matched
           </strong>
+          {preview.empty.length > 0 && (
+            <small>No results on this slate for {preview.empty.join(", ")}.</small>
+          )}
           {preview.capped.length > 0 && (
-            <small>
-              Reached the row limit for {preview.capped.join(", ")}. Check for missing picks.
-            </small>
+            <small>BankrollSZN limited the team results for {preview.capped.join(", ")}.</small>
+          )}
+          {preview.followUps > 0 && (
+            <>
+              <button
+                type="button"
+                className="secondary full"
+                disabled={preview.followUps > plan.remaining}
+                onClick={() => fetchSlate("positions")}
+              >
+                Check missing positions · {cost(preview.followUps)}
+              </button>
+              {preview.followUps > plan.remaining && (
+                <small>Too few requests left to check those positions today.</small>
+              )}
+            </>
           )}
           {noResult.length > 0 && (
             <details>

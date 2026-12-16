@@ -1,6 +1,7 @@
 // Streamable HTTP for the single read-only results tool. Never follow a server
 // URL or echo response text into a user-facing error.
 const endpoint = "https://mcp.bankrollszn.com/mcp";
+export const rowLimit = 20;
 const protocols = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const messages = {
   reauth: "Reconnect BankrollSZN to read results.",
@@ -197,15 +198,16 @@ export async function openResultsClient(token, { signal, fetcher = fetch } = {})
     throw error;
   }
   return {
-    players({ date, team, slateId }) {
+    players({ date, team, slateId, position }) {
       // BankrollSZN uses LA for the Rams. LAR returns an empty player table.
       const args = {
         sport: "nfl",
         view: "players",
         date,
         team: team === "LAR" ? "LA" : team,
-        limit: 20,
+        limit: rowLimit,
       };
+      if (position) args.position = position;
       if (slateId != null && slateId !== "") args.slate_id = String(slateId);
       return post("tools/call", { name: "dfs_results", arguments: args });
     },

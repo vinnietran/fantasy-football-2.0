@@ -72,7 +72,7 @@ function day(value) {
 
 // Input is the decoded players-view payload. Check both envelope and row
 // metadata because a provider default might otherwise score the latest slate.
-export function readPlayerRows(payload, { date, team, slateId } = {}) {
+export function readPlayerTable(payload, { date, team, slateId } = {}) {
   let expectedDate = date && day(date);
   let expectedSlate = slateId == null || slateId === "" ? null : String(slateId);
   let expectedTeam = team && teamCode(text(team));
@@ -91,6 +91,7 @@ export function readPlayerRows(payload, { date, team, slateId } = {}) {
       const id = field(meta, ["slateid", "draftgroupid"], (x) =>
         Number.isSafeInteger(x) ? String(x) : text(x),
       );
+      if (!/^\d{1,16}$/.test(id)) invalid("invalid slate ID");
       expectedSlate ??= id;
       if (id !== expectedSlate) invalid("wrong slate");
     }
@@ -126,7 +127,7 @@ export function readPlayerRows(payload, { date, team, slateId } = {}) {
     rows = envelope[fields[0]];
   }
 
-  return rows.map((raw) => {
+  const players = rows.map((raw) => {
     const row = record(raw);
     check(row, true);
     const club = field(row, ["team", "teamabbr", "teamcode"], (value) => teamCode(text(value)));
@@ -139,4 +140,9 @@ export function readPlayerRows(payload, { date, team, slateId } = {}) {
     const name = field(row, ["player", "name", "playername", "fullname"]);
     return { name, team: club, pos, actual: field(row, actualKeys, score) };
   });
+  return { rows: players, slateId: expectedSlate };
+}
+
+export function readPlayerRows(payload, query) {
+  return readPlayerTable(payload, query).rows;
 }

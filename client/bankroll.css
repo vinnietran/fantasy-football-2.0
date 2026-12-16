@@ -30,6 +30,20 @@
   width: 100%;
   padding: 9px;
 }
+.bankroll-usage {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.bankroll-usage span {
+  color: var(--dim);
+}
+.bankroll form .text {
+  min-height: 44px;
+}
 .bankroll-preview {
   padding-top: 14px;
   border-top: 1px solid var(--line);
