@@ -58,7 +58,7 @@ test("only sends the pinned results call, forwarding negotiated headers and clos
     jsonrpc: "2.0",
     id: 2,
     method: "tools/call",
-    params: { name: "invoke_dfs_results", arguments: args },
+    params: { name: "dfs_results", arguments: args },
   });
   assert.deepEqual(sent[3].message.params.arguments, { ...args, slate_id: "0057" });
   assert.equal(sent[3].message.id, 3);

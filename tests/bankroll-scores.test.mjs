@@ -18,7 +18,8 @@ function mock(calls, answer) {
     if (method === "initialize") result = { protocolVersion: "2025-11-25" };
     else {
       calls.push(params.arguments);
-      result = { structuredContent: { players: answer(params.arguments.team) } };
+      const table = answer(params.arguments.team);
+      result = { structuredContent: Array.isArray(table) ? { players: table } : table };
     }
     return Response.json({ jsonrpc: "2.0", id, result });
   };
@@ -60,6 +61,49 @@ test("Fetch one NFL table per rostered team and stage only real points, preservi
   assert.deepEqual(reviewScores(preview, current), { additions: { w: 0 }, changes: { q: 21.44 } });
   assert.deepEqual(current, { q: "0", w: "", d: "-3.00", k: 7 });
 });
+
+test("BankrollSZN players view uses LA for the Rams and reports only incomplete tables", async () => {
+  const calls = [];
+  const picks = ["LAR", "DEN", "BUF", "SEA", "SF"].map((team) => ({
+    id: team,
+    name: team + " Defense",
+    pos: "DST",
+    team,
+  }));
+  const fetcher = mock(calls, (team) => {
+    const data = Array.from({ length: team === "BUF" ? 0 : 20 }, (_, i) => ({
+      slate_id: "157848",
+      player: i ? "Receiver " + i : team + " DST",
+      team,
+      pos: i ? "WR" : "DST",
+      proj: 7,
+      actual: i ? null : 1,
+    }));
+    return {
+      sport: "nfl",
+      date: "2026-12-13",
+      view: "players",
+      rows_total: team === "SEA" ? 21 : data.length,
+      truncated_by_plan: team === "SF",
+      data,
+    };
+  });
+  const preview = await fetchScores({
+    date: "2026-12-13",
+    slateId: "157848",
+    access,
+    players: picks,
+    fetcher,
+  });
+  assert.deepEqual(
+    calls.map((c) => c.team),
+    ["BUF", "DEN", "LA", "SEA", "SF"],
+  );
+  assert.deepEqual(preview.capped, ["SEA", "SF"]);
+  assert.deepEqual(preview.scores, { LAR: 1, DEN: 1, SEA: 1, SF: 1 });
+  assert.deepEqual(preview.unmatched, ["BUF Defense"]);
+});
+
 test("Validation, cancellation and failed team requests never expose a partial batch", async () => {
   const calls = [];
   const fetcher = mock(calls, (team) =>

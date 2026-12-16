@@ -27,7 +27,12 @@ export async function fetchScores({ access, date, slateId, players, signal, prog
       const query = { team, date, slateId };
       const payload = await client.players(query);
       const results = readPlayerRows(payload, query);
-      if (results.length >= 20) capped.push(team);
+      // A complete club can have exactly 20 rows. Prefer the provider's
+      // filtered total and only infer truncation when that count is absent.
+      const incomplete = Number.isSafeInteger(payload.rows_total)
+        ? payload.rows_total > results.length
+        : results.length >= 20;
+      if (payload.truncated_by_plan === true || incomplete) capped.push(team);
       rows.push(...results);
     }
     signal?.throwIfAborted();

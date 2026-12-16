@@ -198,9 +198,16 @@ export async function openResultsClient(token, { signal, fetcher = fetch } = {})
   }
   return {
     players({ date, team, slateId }) {
-      const args = { sport: "nfl", view: "players", date, team, limit: 20 };
+      // BankrollSZN uses LA for the Rams. LAR returns an empty player table.
+      const args = {
+        sport: "nfl",
+        view: "players",
+        date,
+        team: team === "LAR" ? "LA" : team,
+        limit: 20,
+      };
       if (slateId != null && slateId !== "") args.slate_id = String(slateId);
-      return post("tools/call", { name: "invoke_dfs_results", arguments: args });
+      return post("tools/call", { name: "dfs_results", arguments: args });
     },
     close,
   };

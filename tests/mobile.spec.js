@@ -525,8 +525,18 @@ async function mockBankroll(page, origin, browserName) {
     if (message.method === "notifications/initialized")
       return route.fulfill({ status: 202, headers });
     if (message.method !== "tools/call") return route.abort();
-    const players = mock.rows[message.params.arguments.team] ?? [];
-    return reply({ content: [{ type: "text", text: JSON.stringify({ players }) }] });
+    if (message.params.name !== "dfs_results") return route.abort();
+    const { team, date } = message.params.arguments;
+    const rows = mock.rows[team] ?? [];
+    const results = {
+      sport: "nfl",
+      date,
+      view: "players",
+      rows_total: rows.length,
+      truncated_by_plan: false,
+      data: rows.map((row) => ({ slate_id: "157848", ...row })),
+    };
+    return reply({ content: [{ type: "text", text: JSON.stringify(results) }] });
   });
   await page
     .context()
@@ -545,9 +555,9 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
   const picks = await fillRoster(page);
   await submitAndLock(page);
   mock.rows = {
-    BUF: [{ player: picks.BUF, team: "BUF", pos: "QB", actual_fpts: 20.26 }],
-    NE: [{ player: picks.NE, team: "NE", pos: "QB", actual_fpts: 0 }],
-    LAC: [{ player: "LAC DST", team: "LAC", pos: "DST", actual_fpts: -2 }],
+    BUF: [{ player: picks.BUF, team: "BUF", pos: "QB", proj: 12.1, actual: 20.26 }],
+    NE: [{ player: picks.NE, team: "NE", pos: "QB", proj: 9, actual: 0 }],
+    LAC: [{ player: "LAC DST", team: "LAC", pos: "DST", proj: 7, actual: -2 }],
   };
   const score = (team) => page.getByLabel(picks[team] + " points", { exact: true });
   await test.step("Return from authorization to the same tournament with the draft intact", async () => {
@@ -584,10 +594,11 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
     const [init, ready, ...calls] = mock.calls;
     expect(init).toMatchObject({ method: "initialize", params: { protocolVersion: "2025-11-25" } });
     expect(ready.method).toBe("notifications/initialized");
-    expect(calls.map((c) => c.params.arguments.team).sort()).toEqual(Object.keys(picks).sort());
+    const teams = Object.keys(picks).map((team) => (team === "LAR" ? "LA" : team));
+    expect(calls.map((c) => c.params.arguments.team).sort()).toEqual(teams.sort());
     for (const { method, params } of calls) {
       expect(method).toBe("tools/call");
-      expect(params.name).toBe("invoke_dfs_results");
+      expect(params.name).toBe("dfs_results");
       expect(params.arguments).toEqual({
         sport: "nfl",
         view: "players",
