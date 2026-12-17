@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { createHash, randomUUID } from "node:crypto";
+import { kickerNames } from "../shared/kickers.mjs";
 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const emulators = process.env.VITE_FIREBASE_EMULATORS === "1";
@@ -426,6 +427,9 @@ test("the host can import a round, fill a missing score and retire a team withou
   const defense = page.getByLabel("Chargers Defense points");
   const kicker = page.getByLabel("Packers Kicking points");
   await test.step("Use actual scores, keep blanks editable and eliminate Buffalo", async () => {
+    await expect(
+      page.getByText("Roster · " + kickerNames.GB.join(", "), { exact: true }),
+    ).toBeVisible();
     await page.getByLabel("Import BankrollSZN CSV").setInputFiles({
       name: "wildcard.csv",
       mimeType: "text/csv",
@@ -441,6 +445,25 @@ test("the host can import a round, fill a missing score and retire a team withou
     await expect(qb).toHaveValue("20.26");
     await expect(defense).toHaveValue("-2");
     await expect(kicker).toHaveValue("");
+    await page.getByLabel("Import BankrollSZN CSV").setInputFiles({
+      name: "kickers.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        [
+          "player,team,pos,actual_fpts",
+          kickerNames.GB[0] + ",GB,,4",
+          "New Replacement,GB,PK,3",
+          "New Replacement,GB,PK,3",
+        ].join("\n"),
+      ),
+    });
+    await expect(kicker).toHaveValue("7");
+    const contributors = page.getByText(kickerNames.GB[0] + " (4) + New Replacement (3)", {
+      exact: true,
+    });
+    await expect(contributors).toBeVisible();
+    await kicker.fill("8");
+    await expect(contributors).toHaveCount(0);
     await kicker.fill("7");
     await page.getByText("Eliminated teams (0)").click();
     await button(page, "Buffalo Bills").click();
@@ -604,6 +627,10 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
     await expect(panel).toContainText("6 of 100 requests left");
     await expect(panel.getByText("BankrollSZN", { exact: true })).toBeVisible();
     await expect(panel.getByRole("status")).toContainText("3 of 14 scores matched");
+    await expect(panel.getByText("Kicker scores unavailable")).toBeVisible();
+    await expect(
+      panel.getByText("Roster · " + kickerNames.GB.join(", "), { exact: true }),
+    ).toBeVisible();
     const [init, ready, ...calls] = mock.calls;
     expect(init).toMatchObject({ method: "initialize", params: { protocolVersion: "2025-11-25" } });
     expect(ready.method).toBe("notifications/initialized");

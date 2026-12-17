@@ -38,6 +38,12 @@ Each player sees their own fee on **Standings** and **My roster**. Tap the remin
 4. The [BankrollSZN results CSV](https://bankrollszn.com/dfs-results?sport=NFL) is still available for split slates and corrections. CSV imports use player, team, position and actual_fpts and replace matching draft values. Both paths ignore projections. Leave any score unavailable from BankrollSZN blank.
 5. Mark eliminated clubs in the round of their loss. Verify the scores and choose **Publish**. Each publication replaces the selected round. Previously earned points remain and eliminated clubs cannot score in later rounds. The hosted app listens for updates. The local Node version checks every 25 seconds.
 
+#### Team kickers
+
+Participants select a team's kicking unit for the entire tournament. The host sees rostered names beside an unscored unit. On import, Endzone matches individual kicker results by team, counts each distinct kicker once and shows the breakdown in the draft. Replacements designated K or PK count even if they joined after roster lock. A blank for a kicker explicitly marked as not playing can be skipped. Other blank, conflicting or incomplete totals stay unresolved. Only the team's round total is published.
+
+BankrollSZN's [NFL results](https://bankrollszn.com/nfl-dfs-results) cover [DraftKings Classic](https://lp.draftkings.com/help/rules/nfl/classic). Classic has no kicker slot. The December 13, 2026 slate returned zero rows both for Jason Myers by name and for the K position across the slate. The name lookup runs locally on received results and costs no extra requests. Leave unavailable totals blank. Never substitute projections or treat a missing score as zero.
+
 #### Connector setup
 
 Endzone calls the [official BankrollSZN connector](https://bankrollszn.com/connect) from the host’s browser. Its free plan allows 100 tool calls per day and 20 rows per answer. The host controls each fetch. The read-only `dfs_results` tool receives the date, optional slate ID, NFL team and, for narrower searches, position. Participant names, payment information and tournament IDs stay in Endzone. No scores are published automatically.
@@ -63,6 +69,8 @@ python3 scripts/refresh-roster.py 2026
 npm test
 npm run build
 ```
+
+The separate scoring lookup in `shared/kickers.mjs` uses the same weekly roster feed. To pick up playoff replacements without modifying the selectable player pool, run `python3 scripts/refresh-roster.py 2026 --kickers-only` and rebuild. The lookup is a roster snapshot. The scorer accepts actual results for other same-team kickers as well.
 
 ### Firebase Hosting
 

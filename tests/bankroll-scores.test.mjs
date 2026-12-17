@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fetchScores, reviewScores, scorePlan } from "../client/bankroll-scores.js";
+import { kickerNames, kickerSeason } from "../shared/kickers.mjs";
 
 const access = { token: "test", expires: Date.now() + 60000 };
 const date = "2026-01-18";
@@ -216,6 +217,41 @@ test("only check missing positions on capped teams once and never import a parti
       ["SEA", "K"],
     ],
   );
+});
+
+test("a team pick follows the rostered kicker and replacements using only the existing team request", async () => {
+  const calls = [];
+  const kicker = players.find((p) => p.pos === "K");
+  const original = kickerNames.SEA[0];
+  const options = {
+    access: { ...access },
+    season: kickerSeason,
+    date: kickerSeason + 1 + "-01-17",
+    players: [kicker, kicker],
+    fetcher: mock(calls, (team) => [
+      { team, player: original, actual: 3, proj: 9 },
+      { team, player: "New Signing", pos: "PK", actual: 4 },
+      { team, player: "New Signing", pos: "K", actual: 4 },
+    ]),
+  };
+  const result = await fetchScores(options);
+  assert.deepEqual(result.scores, { k: 7 });
+  assert.deepEqual(result.kickers.k, [
+    { name: original, points: 3 },
+    { name: "New Signing", points: 4 },
+  ]);
+  assert.equal(result.followUps, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].team, "SEA");
+  assert.equal(calls[0].player, undefined);
+  const next = await fetchScores({
+    ...options,
+    date: kickerSeason + 1 + "-01-24",
+    fetcher: mock(calls, (team) => [{ team, player: "New Signing", pos: "K", actual: 11 }]),
+  });
+  assert.deepEqual(next.scores, { k: 11 });
+  assert.deepEqual(await fetchScores(options), result);
+  assert.equal(calls.length, 2);
 });
 
 test("do not spend further requests if the account lacks enough calls for the batch", async () => {

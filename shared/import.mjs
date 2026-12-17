@@ -1,4 +1,5 @@
 import Papa from "papaparse";
+import { kickerNames, kickerSeason } from "./kickers.mjs";
 
 const teamAliases = new Map(
   Object.entries({
@@ -54,7 +55,18 @@ function nameKey(name) {
     .replace(/[^a-z0-9]/g, "");
 }
 
-function readResults(text) {
+// Names are lookup hints only. A game-day K/PK row for a replacement always
+// belongs to the team in the results, even if he signed after roster lock.
+export function rosteredKickers(team, season) {
+  return Number(season) === kickerSeason ? (kickerNames[teamCode(team)] ?? []) : [];
+}
+
+export function mappedKicker(team, name, season) {
+  const key = nameKey(name);
+  return rosteredKickers(team, season).find((candidate) => nameKey(candidate) === key);
+}
+
+function readResults(text, season) {
   if (typeof text !== "string") throw new Error("Choose a BankrollSZN results CSV.");
   const { data, errors } = Papa.parse(text, { delimiter: ",", skipEmptyLines: "greedy" });
   if (errors.length) throw new Error(`Invalid results CSV. ${errors[0].message}`);
@@ -68,14 +80,18 @@ function readResults(text) {
   }
   if (!rows.length) throw new Error("The results CSV has no player rows.");
   const [name, team, pos, actual] = required.map((key) => columns.indexOf(key));
+  const dnp = columns.indexOf("dnp");
   return rows.map((row, index) => {
     if (row.length !== columns.length) {
       throw new Error(`Invalid CSV row ${index + 2}. Expected ${columns.length} columns.`);
     }
+    const club = row[team].trim();
+    const player = row[name].trim();
     return {
-      name: row[name].trim(),
-      team: row[team].trim(),
-      pos: row[pos].trim(),
+      name: player,
+      team: club,
+      pos: row[pos].trim() || (mappedKicker(club, player, season) ? "K" : ""),
+      dnp: dnp >= 0 && /^(true|1)$/i.test(row[dnp].trim()),
       actual: row[actual].trim(),
     };
   });
@@ -91,15 +107,24 @@ export function actualCents(value) {
 
 // A team can use multiple kickers. Count each once, and never mix a team
 // total with individual kicker rows or publish a partial combined total.
-function resolveRows(rows, kicking) {
+function resolveRows(rows, kicking, season, contributors) {
   const totals = new Map();
-  for (const { name, actual } of rows) {
-    const teamRow = /(?:^|\s)(?:k|pk|kicker|kickers|kicking)$/i.test(name);
-    const identity = kicking && !teamRow ? nameKey(name) : "";
+  for (const { team, name, actual, dnp } of rows) {
     const points = actualCents(actual);
+    // An explicitly inactive starter should not hide a replacement's score.
+    // A blank without that designation is still unresolved.
+    if (kicking && dnp && points === null) continue;
+    const teamRow =
+      teamCode(name) === teamCode(team) || /(?:^|\s)(?:k|pk|kicker|kickers|kicking)$/i.test(name);
+    const individual = kicking && !teamRow;
+    const kicker = individual ? (mappedKicker(team, name, season) ?? name) : "";
+    const identity = nameKey(kicker);
     if (totals.has(identity) && points !== totals.get(identity)) return NaN;
+    if (identity && !totals.has(identity) && Number.isSafeInteger(points))
+      contributors.push({ name: kicker, points: points / 100 });
     totals.set(identity, points);
   }
+  if (!totals.size) return null;
   if (totals.size > 1 && totals.has("")) return NaN;
   const values = [...totals.values()];
   if (values.some(Number.isNaN)) return NaN;
@@ -107,11 +132,11 @@ function resolveRows(rows, kicking) {
   return values.reduce((sum, value) => sum + value, 0) / 100;
 }
 
-export function parseResults(text, players) {
-  return matchResults(readResults(text), players);
+export function parseResults(text, players, season) {
+  return matchResults(readResults(text, season), players, season);
 }
 
-export function matchResults(rows, players) {
+export function matchResults(rows, players, season) {
   // Multiple lineups can share a pick. Match each distinct selection once.
   const selections = new Map();
   for (const player of new Map(players.map((p) => [p.id, p])).values()) {
@@ -124,6 +149,7 @@ export function matchResults(rows, players) {
   }
 
   const scores = [];
+  const kickers = [];
   const unmatched = [];
   const missing = [];
   const conflicts = [];
@@ -134,10 +160,20 @@ export function matchResults(rows, players) {
       continue;
     }
     const [player] = picks;
-    const points = resolveRows(rows, player.pos === "K");
+    const contributors = [];
+    const points = resolveRows(rows, player.pos === "K", season, contributors);
     if (Number.isNaN(points)) conflicts.push(player.name);
     else if (points === null) missing.push(player.name);
-    else scores.push([player.id, points]);
+    else {
+      scores.push([player.id, points]);
+      if (contributors.length) kickers.push([player.id, contributors]);
+    }
   }
-  return { scores: Object.fromEntries(scores), unmatched, missing, conflicts };
+  return {
+    scores: Object.fromEntries(scores),
+    unmatched,
+    missing,
+    conflicts,
+    ...(kickers.length && { kickers: Object.fromEntries(kickers) }),
+  };
 }

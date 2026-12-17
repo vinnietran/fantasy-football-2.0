@@ -3,9 +3,24 @@ import { CircleCheck, Download, Link2, RefreshCw } from "lucide-react";
 import { beginAuthorization } from "./bankroll-auth";
 import { fetchScores, reviewScores, scorePlan } from "./bankroll-scores";
 import { labels } from "./model";
+import { rosteredKickers } from "../shared/import.mjs";
 import "./bankroll.css";
 
 const cost = (n) => n + (n === 1 ? " request" : " requests");
+
+export function KickerDetail({ pick, season, scorers }) {
+  if (pick.pos !== "K") return null;
+  const text = scorers
+    ? scorers.map((p) => p.name + " (" + p.points + ")").join(" + ")
+    : rosteredKickers(pick.team, season).join(", ");
+  if (!text) return null;
+  return (
+    <span className="kicker-detail">
+      {scorers ? "" : "Roster · "}
+      {text}
+    </span>
+  );
+}
 
 export function Bankroll({ t, round, access, disconnect, players, points, lost, restored, apply }) {
   const [date, pickDate] = useState(restored?.date ?? "");
@@ -45,7 +60,7 @@ export function Bankroll({ t, round, access, disconnect, players, points, lost, 
       setBusy("");
     }
   }
-  const query = { date, slateId: slate.trim(), players, access };
+  const query = { date, slateId: slate.trim(), players, access, season: t.season };
   const plan = scorePlan(query);
   const overBudget = plan.requests > plan.remaining;
   const saved = plan.total > 0 && plan.requests === 0;
@@ -74,6 +89,15 @@ export function Bankroll({ t, round, access, disconnect, players, points, lost, 
   const changed = Object.keys(changes);
   const toApply = replace ? { ...additions, ...changes } : additions;
   const noResult = preview && [...preview.missing, ...preview.unmatched, ...preview.conflicts];
+  const missingKickers =
+    preview &&
+    players.filter(
+      (p) =>
+        p.pos === "K" &&
+        !Object.hasOwn(preview.scores, p.id) &&
+        !preview.conflicts.includes(p.name) &&
+        !preview.capped.includes(p.team),
+    );
   return (
     <section className="bankroll" ref={panel} aria-label="BankrollSZN scores">
       <div className="between">
@@ -189,6 +213,21 @@ export function Bankroll({ t, round, access, disconnect, players, points, lost, 
           {preview.empty.length > 0 && (
             <small>No results on this slate for {preview.empty.join(", ")}.</small>
           )}
+          {missingKickers.length > 0 && (
+            <div className="kicker-notice">
+              <strong>Kicker scores unavailable</strong>
+              <small>
+                BankrollSZN has no complete kicking total for these teams. Their scores will stay
+                unchanged.
+              </small>
+              {missingKickers.map((pick) => (
+                <div key={pick.id}>
+                  <b>{pick.name}</b>
+                  <KickerDetail pick={pick} season={t.season} />
+                </div>
+              ))}
+            </div>
+          )}
           {preview.capped.length > 0 && (
             <small>BankrollSZN limited the team results for {preview.capped.join(", ")}.</small>
           )}
@@ -228,6 +267,9 @@ export function Bankroll({ t, round, access, disconnect, players, points, lost, 
                     <div className="between" key={p.id}>
                       <span>
                         {p.name} · {p.team}
+                        {preview.kickers?.[p.id] && (
+                          <KickerDetail pick={p} scorers={preview.kickers[p.id]} />
+                        )}
                       </span>
                       <b>
                         {Object.hasOwn(changes, p.id) && <>{points[p.id]} → </>}
@@ -256,7 +298,7 @@ export function Bankroll({ t, round, access, disconnect, players, points, lost, 
                   className="primary full"
                   disabled={!Object.keys(toApply).length}
                   onClick={() => {
-                    apply(toApply);
+                    apply(toApply, preview.kickers);
                     reset();
                   }}
                 >

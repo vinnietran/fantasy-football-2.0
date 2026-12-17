@@ -1,4 +1,4 @@
-import { actualCents, positionCode, teamCode } from "./import.mjs";
+import { actualCents, mappedKicker, positionCode, teamCode } from "./import.mjs";
 import { clubs } from "./roster.mjs";
 
 const teams = new Set(clubs.map((club) => club.id));
@@ -132,13 +132,31 @@ export function readPlayerTable(payload, { date, team, slateId } = {}) {
     check(row, true);
     const club = field(row, ["team", "teamabbr", "teamcode"], (value) => teamCode(text(value)));
     if (!teams.has(club) || (expectedTeam && expectedTeam !== club)) invalid("wrong team");
+    const name = field(row, ["player", "name", "playername", "fullname"]);
+    // January and February playoff slates belong to the previous NFL season.
+    // Only a same-team roster match can supply an absent position.
+    const noPosition = [row.pos, row.position].every(
+      (value) => value == null || (typeof value === "string" && !value.trim()),
+    );
+    if (expectedDate && noPosition) {
+      const [year, month] = expectedDate.split("-").map(Number);
+      if (mappedKicker(club, name, month <= 2 ? year - 1 : year)) {
+        row.pos = "K";
+        delete row.position;
+      }
+    }
     const pos = field(row, ["pos", "position"], (value) => {
       if (!/^[a-z\s./-]+$/i.test(text(value))) invalid("invalid position");
       return positionCode(value);
     });
     if (!["QB", "RB", "WR", "TE", "K", "DST"].includes(pos)) invalid("invalid position");
-    const name = field(row, ["player", "name", "playername", "fullname"]);
-    return { name, team: club, pos, actual: field(row, actualKeys, score) };
+    return {
+      name,
+      team: club,
+      pos,
+      actual: field(row, actualKeys, score),
+      ...(pos === "K" && row.dnp === true && { dnp: true }),
+    };
   });
   return { rows: players, slateId: expectedSlate };
 }

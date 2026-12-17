@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readPlayerRows } from "../shared/bankroll-results.mjs";
 import { matchResults, parseResults } from "../shared/import.mjs";
+import { kickerNames, kickerSeason } from "../shared/kickers.mjs";
+import { clubs, players } from "../shared/roster.mjs";
 
 const query = { date: "2027-01-17", team: "LAR", slateId: "123" };
 const qb = { id: "q1", name: "CJ Test", team: "LAR", pos: "QB" };
@@ -110,8 +112,15 @@ test("CSV and direct imports use the same team defense and team kicking rules", 
   const picks = [qb, defense, kicking];
   const result = matchResults(rows, picks);
   assert.deepEqual(result.scores, { q1: 35.88, "LAR-DST": -1, "LAR-K": 10 });
+  const { kickers, ...teamTotals } = result;
+  assert.deepEqual(kickers, {
+    "LAR-K": [
+      { name: "Sam Test", points: 7 },
+      { name: "Lee Test", points: 3 },
+    ],
+  });
   assert.deepEqual(
-    result,
+    teamTotals,
     parseResults(
       "player,team,pos,actual_fpts\nCJ Test,LAR,QB,35.88\nRams,LA,DEF,-1\nLAR K,LA,K,10",
       picks,
@@ -129,4 +138,52 @@ test("CSV and direct imports use the same team defense and team kicking rules", 
     unmatched: [],
     conflicts: picks.map((p) => p.name),
   });
+});
+
+test("kicker names are scoring-only and every club keeps just its team pick", () => {
+  assert.deepEqual(Object.keys(kickerNames).sort(), clubs.map((c) => c.id).sort());
+  for (const { id } of clubs) {
+    const names = kickerNames[id];
+    assert.equal(new Set(names).size, names.length);
+    const picks = players.filter((p) => p.team === id && p.pos === "K");
+    assert.deepEqual(
+      picks.map((p) => p.id),
+      [id + "-K"],
+    );
+    assert.ok(!names.includes(picks[0].name));
+  }
+});
+
+test("map a rostered kicker by name only inside the right team and season", () => {
+  const team = Object.keys(kickerNames).find((id) => kickerNames[id].length);
+  const name = kickerNames[team][0];
+  const pick = { id: team + "-K", name: "Team Kicking", team, pos: "K" };
+  const entry = { player: name, team, actual: 6 };
+  const slate = { team, date: kickerSeason + 1 + "-01-12" };
+  const rows = readPlayerRows([entry], slate);
+  assert.equal(rows[0].pos, "K");
+  assert.deepEqual(matchResults(rows, [pick], kickerSeason).scores, { [pick.id]: 6 });
+  const csv = "player,team,pos,actual_fpts\n" + name + "," + team + ",,6";
+  assert.deepEqual(parseResults(csv, [pick], kickerSeason).scores, { [pick.id]: 6 });
+  assert.deepEqual(parseResults(csv, [pick], kickerSeason - 1).scores, {});
+  const other = clubs.find((c) => c.id !== team).id;
+  assert.throws(
+    () => readPlayerRows([{ ...entry, team: other }], { ...slate, team: other }),
+    /pos/,
+  );
+  assert.throws(() => readPlayerRows([entry], { ...slate, date: kickerSeason + "-01-12" }), /pos/);
+  assert.equal(readPlayerRows([{ ...entry, pos: "WR" }], slate)[0].pos, "WR");
+});
+
+test("a replacement after roster lock counts, while unknown blanks and duplicates remain safe", () => {
+  const starter = { team: "LA", player: "Starter One", pos: "K", actual: null };
+  const backup = { team: "LA", player: "Replacement Two", pos: "PK", actual: 5 };
+  const run = (...rows) => matchResults(readPlayerRows(rows, query), [kicking, kicking]);
+  assert.deepEqual(run({ ...starter, dnp: true }, backup, backup).scores, { "LAR-K": 5 });
+  assert.deepEqual(run({ ...starter, dnp: true }).scores, {});
+  assert.deepEqual(run(starter, backup).scores, {});
+  assert.deepEqual(run({ ...starter, actual: 0 }, backup).scores, { "LAR-K": 5 });
+  const csv =
+    "player,team,pos,actual_fpts,dnp\nStarter One,LAR,K,,true\nReplacement Two,LA,PK,5,false";
+  assert.deepEqual(parseResults(csv, [kicking]), run({ ...starter, dnp: true }, backup));
 });

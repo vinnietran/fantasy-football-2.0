@@ -5,7 +5,7 @@ import { parseResults } from "../shared/import.mjs";
 import { eliminated, labels } from "./model";
 import { Player, RoundSelect, TeamGrid, useAction } from "./ui";
 import { HostPayments } from "./payments";
-import { Bankroll } from "./bankroll";
+import { Bankroll, KickerDetail } from "./bankroll";
 
 export function Manage({ t, save, invite, athletes, returning, access, disconnect }) {
   const [confirm, setConfirm] = useState(false);
@@ -139,6 +139,15 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
     restored?.lost ?? t.teams.filter((id) => t.eliminations[id] === round),
   );
   const [report, show] = useState("");
+  const [kickers, setKickers] = useState({});
+  function applyScores(scores, contributors) {
+    set((p) => ({ ...p, ...scores }));
+    setKickers((current) => {
+      const next = { ...current };
+      for (const id of Object.keys(scores)) next[id] = contributors?.[id];
+      return next;
+    });
+  }
   const a = useAction();
   const available = athletes
     .filter((p) => !eliminated(t, p.team, round))
@@ -153,8 +162,12 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
     a.run(async () => {
       show("");
       if (file.size > 5e6) throw new Error("Choose a results CSV smaller than 5 MB.");
-      const { scores, unmatched, missing, conflicts } = parseResults(await file.text(), available);
-      set((p) => ({ ...p, ...scores }));
+      const { scores, unmatched, missing, conflicts, kickers } = parseResults(
+        await file.text(),
+        available,
+        t.season,
+      );
+      applyScores(scores, kickers);
       show(
         Object.keys(scores).length +
           " scores loaded for review · " +
@@ -183,8 +196,8 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
         points={points}
         lost={lost}
         restored={restored}
-        apply={(scores) => {
-          set((p) => ({ ...p, ...scores }));
+        apply={(scores, contributors) => {
+          applyScores(scores, contributors);
           show("BankrollSZN scores applied to the draft. Review and publish when ready.");
         }}
       />
@@ -239,7 +252,14 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
         </div>
         {available.map((p) => (
           <label className="athlete" key={p.id}>
-            <Player p={p} />
+            <Player
+              p={p}
+              detail={
+                (scores[p.id] == null || kickers[p.id]) && (
+                  <KickerDetail pick={p} season={t.season} scorers={kickers[p.id]} />
+                )
+              }
+            />
             <input
               aria-label={p.name + " points"}
               className="points"
@@ -247,7 +267,10 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
               step="0.01"
               placeholder="—"
               value={points[p.id] ?? ""}
-              onChange={(e) => set({ ...points, [p.id]: e.target.value })}
+              onChange={(e) => {
+                set({ ...points, [p.id]: e.target.value });
+                if (kickers[p.id]) setKickers({ ...kickers, [p.id]: undefined });
+              }}
             />
           </label>
         ))}

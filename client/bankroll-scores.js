@@ -81,7 +81,7 @@ function positionQueries(teams, tables, players) {
   return queries;
 }
 
-function preview(teams, tables, players) {
+function preview(teams, tables, players, season) {
   const rows = [];
   const capped = [];
   const empty = [];
@@ -97,7 +97,7 @@ function preview(teams, tables, players) {
     }
   }
   return {
-    ...matchResults(rows, players),
+    ...matchResults(rows, players, season),
     capped,
     empty,
     followUps: positionQueries(teams, tables, players).length,
@@ -105,7 +105,17 @@ function preview(teams, tables, players) {
 }
 
 export async function fetchScores(options) {
-  const { access, date, slateId, players, signal, progress, fetcher, mode = "teams" } = options;
+  const {
+    access,
+    date,
+    slateId,
+    players,
+    season,
+    signal,
+    progress,
+    fetcher,
+    mode = "teams",
+  } = options;
   if (
     !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
     !Number.isFinite(Date.parse(date)) ||
@@ -133,7 +143,7 @@ export async function fetchScores(options) {
     if (pending.length) throw new Error("Fetch team scores before checking positions.");
     queries = positionQueries(teams, tables, players);
   }
-  if (!queries.length) return preview(teams, tables, players);
+  if (!queries.length) return preview(teams, tables, players, season);
   requireBudget(state, queries.length);
   const client = await openResultsClient(access.token, { signal, fetcher });
   try {
@@ -151,7 +161,7 @@ export async function fetchScores(options) {
       else tables.set(query.key, table);
     }
     signal?.throwIfAborted();
-    return preview(teams, tables, players);
+    return preview(teams, tables, players, season);
   } finally {
     void client.close();
   }
