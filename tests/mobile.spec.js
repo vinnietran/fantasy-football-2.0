@@ -426,9 +426,11 @@ test("the host can import a round, fill a missing score and retire a team withou
   const qb = page.getByLabel(quarterback + " points");
   const defense = page.getByLabel("Chargers Defense points");
   const kicker = page.getByLabel("Packers Kicking points");
-  await test.step("Use actual scores, keep blanks editable and eliminate Buffalo", async () => {
+  await test.step("Keep kicker totals manual during CSV imports and eliminate Buffalo", async () => {
+    const kickingRow = page.locator("label").filter({ has: kicker });
+    await expect(kickingRow).toContainText("Manual entry");
     await expect(
-      page.getByText("Roster · " + kickerNames.GB.join(", "), { exact: true }),
+      kickingRow.getByText("Roster · " + kickerNames.GB.join(", "), { exact: true }),
     ).toBeVisible();
     await page.getByLabel("Import BankrollSZN CSV").setInputFiles({
       name: "wildcard.csv",
@@ -438,33 +440,30 @@ test("the host can import a round, fill a missing score and retire a team withou
           "player,team,pos,proj_fpts,actual_fpts",
           `"${quarterback}",BUF,QB,99,20.26`,
           "LAC DST,LAC,DST,99,-2",
-          "GB K,GB,K,99,",
+          "GB K,GB,K,99,11",
         ].join("\n"),
       ),
     });
     await expect(qb).toHaveValue("20.26");
     await expect(defense).toHaveValue("-2");
     await expect(kicker).toHaveValue("");
+    await kicker.fill("7");
+    await defense.fill("9");
     await page.getByLabel("Import BankrollSZN CSV").setInputFiles({
       name: "kickers.csv",
       mimeType: "text/csv",
       buffer: Buffer.from(
         [
           "player,team,pos,actual_fpts",
-          kickerNames.GB[0] + ",GB,,4",
+          "LAC DST,LAC,DST,-2",
+          kickerNames.GB[0] + ",GB,K,5",
           "New Replacement,GB,PK,3",
           "New Replacement,GB,PK,3",
         ].join("\n"),
       ),
     });
+    await expect(defense).toHaveValue("-2");
     await expect(kicker).toHaveValue("7");
-    const contributors = page.getByText(kickerNames.GB[0] + " (4) + New Replacement (3)", {
-      exact: true,
-    });
-    await expect(contributors).toBeVisible();
-    await kicker.fill("8");
-    await expect(contributors).toHaveCount(0);
-    await kicker.fill("7");
     await page.getByText("Eliminated teams (0)").click();
     await button(page, "Buffalo Bills").click();
     await button(page, "Publish Wild Card scores").click();
@@ -598,6 +597,7 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
     const tournament = page.url();
     await score("PHI").fill("4.5");
     await score("NE").fill("1");
+    await score("GB").fill("7");
     await button(page, "Connect BankrollSZN").click();
     await expect(page.getByLabel("Slate date")).toBeVisible();
     await expect(page).toHaveURL(tournament);
@@ -614,27 +614,27 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
       code_challenge: createHash("sha256").update(mock.grant.code_verifier).digest("base64url"),
     });
     await expect(score("PHI")).toHaveValue("4.5");
+    await expect(score("GB")).toHaveValue("7");
   });
 
   const panel = page.getByRole("region", { name: "BankrollSZN scores" });
-  await test.step("Preview one NFL results query per team before applying scores", async () => {
+  await test.step("Preview one query per eligible team and skip the kicker-only team", async () => {
     const date = "2026-12-13";
     await page.getByLabel("Slate date").fill(date);
     await expect(page.getByLabel("Slate ID")).toHaveValue("");
-    await expect(panel).toContainText("14 requests");
+    await expect(panel).toContainText("13 requests");
     await button(page, "Fetch scores").click();
     await expect(button(page, "Apply scores")).toBeVisible();
-    await expect(panel).toContainText("6 of 100 requests left");
+    await expect(panel).toContainText("7 of 100 requests left");
     await expect(panel.getByText("BankrollSZN", { exact: true })).toBeVisible();
-    await expect(panel.getByRole("status")).toContainText("3 of 14 scores matched");
-    await expect(panel.getByText("Kicker scores unavailable")).toBeVisible();
-    await expect(
-      panel.getByText("Roster · " + kickerNames.GB.join(", "), { exact: true }),
-    ).toBeVisible();
+    await expect(panel.getByRole("status")).toContainText("3 of 13 scores matched");
+    await expect(panel).not.toContainText(picks.GB);
     const [init, ready, ...calls] = mock.calls;
     expect(init).toMatchObject({ method: "initialize", params: { protocolVersion: "2025-11-25" } });
     expect(ready.method).toBe("notifications/initialized");
-    const teams = Object.keys(picks).map((team) => (team === "LAR" ? "LA" : team));
+    const teams = Object.keys(picks)
+      .filter((team) => team !== "GB")
+      .map((team) => (team === "LAR" ? "LA" : team));
     expect(calls.map((c) => c.params.arguments.team).sort()).toEqual(teams.sort());
     for (const { method, params } of calls) {
       expect(method).toBe("tools/call");
@@ -659,8 +659,8 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
     await expect(button(page, "Apply scores")).toHaveCount(0);
     await slate.fill("");
     await button(page, "Use saved results").click();
-    await expect(panel.getByRole("status")).toContainText("3 of 14 scores matched");
-    await expect(panel).toContainText("6 of 100 requests left");
+    await expect(panel.getByRole("status")).toContainText("3 of 13 scores matched");
+    await expect(panel).toContainText("7 of 100 requests left");
     expect(mock.calls).toHaveLength(requests);
   });
 
@@ -668,8 +668,8 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
     await expect(panel).toContainText("No results on this slate for");
     await expect(panel).toContainText("limited the team results for DEN");
     await button(page, "Check missing positions · 1 request").click();
-    await expect(panel.getByRole("status")).toContainText("4 of 14 scores matched");
-    await expect(panel).toContainText("5 of 100 requests left");
+    await expect(panel.getByRole("status")).toContainText("4 of 13 scores matched");
+    await expect(panel).toContainText("6 of 100 requests left");
     const checks = mock.calls.filter((call) => call.params?.arguments?.position);
     expect(checks).toHaveLength(1);
     expect(checks[0].params.arguments).toMatchObject({
@@ -690,7 +690,7 @@ test("BankrollSZN sign-in and score preview only update the host's draft", async
     await expect(score("NE")).toHaveValue("0");
     await expect(score("DEN")).toHaveValue("3.5");
     await expect(score("LAC")).toHaveValue("-2");
-    await expect(score("GB")).toHaveValue("");
+    await expect(score("GB")).toHaveValue("7");
     await expect(score("PHI")).toHaveValue("4.5");
     await expect(page.getByText(/BankrollSZN scores applied to the draft/)).toBeVisible();
   });

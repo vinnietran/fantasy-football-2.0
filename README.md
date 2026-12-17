@@ -40,9 +40,9 @@ Each player sees their own fee on **Standings** and **My roster**. Tap the remin
 
 #### Team kickers
 
-Participants select a team's kicking unit for the entire tournament. The host sees rostered names beside an unscored unit. On import, Endzone matches individual kicker results by team, counts each distinct kicker once and shows the breakdown in the draft. Replacements designated K or PK count even if they joined after roster lock. A blank for a kicker explicitly marked as not playing can be skipped. Other blank, conflicting or incomplete totals stay unresolved. Only the team's round total is published.
+Participants select a team's kicking unit for the entire tournament. Under **Host → Scoring**, enter one combined total per team and round in the **Manual entry** field. Include any replacement kicker who played. Rostered names are shown for reference. Leave a missing score blank and enter 0 for a confirmed zero.
 
-BankrollSZN's [NFL results](https://bankrollszn.com/nfl-dfs-results) cover [DraftKings Classic](https://lp.draftkings.com/help/rules/nfl/classic). Classic has no kicker slot. The December 13, 2026 slate returned zero rows both for Jason Myers by name and for the K position across the slate. The name lookup runs locally on received results and costs no extra requests. Leave unavailable totals blank. Never substitute projections or treat a missing score as zero.
+[DraftKings Classic](https://lp.draftkings.com/help/rules/nfl/classic) has no kicker slot. BankrollSZN fetches and CSV imports skip kicking units and preserve manually entered points. A team used only for kicking costs no requests.
 
 #### Connector setup
 
@@ -50,7 +50,7 @@ Endzone calls the [official BankrollSZN connector](https://bankrollszn.com/conne
 
 - **Fetch scores** uses one request per distinct eligible NFL team across all entries, up to 14. Endzone shows the cost before fetching and checks the account's remaining allowance as BankrollSZN reports it. A batch stops if there are too few requests left to finish.
 - **Use saved results** costs zero requests. This tab remembers validated team tables for the same date and slate ID during the current connection, including empty tables. An interrupted fetch can resume with just the outstanding teams. Use **Refresh from BankrollSZN** to check for corrections. Reloading or disconnecting clears the saved results.
-- **Check missing positions** appears only if BankrollSZN limits a team list and a rostered selection may be missing. Each distinct team and position costs one extra request. Kicking totals require a complete list of kickers. A complete table with 20 rows, a blank score or a team with no rows requires no extra request.
+- **Check missing positions** appears only if BankrollSZN limits a team list and a rostered selection may be missing. Each distinct team and position costs one extra request. A complete table with 20 rows, a blank score or a team with no rows requires no extra request.
 
 The public OAuth client IDs in `client/bankroll-auth.js` cover both production Firebase Hosting origins and the two local development origins on port 8080. Use **http://127.0.0.1:8080** or **http://localhost:8080** for local testing. For another origin, register its exact `/bankrollszn/callback` URL with BankrollSZN for a public authorization code client with S256 PKCE and set `VITE_BANKROLL_CLIENT_ID` before building. Never put a secret or bearer token in a Vite variable. Sign-in requires a secure browser context, which includes localhost.
 
@@ -70,7 +70,7 @@ npm test
 npm run build
 ```
 
-The separate scoring lookup in `shared/kickers.mjs` uses the same weekly roster feed. To pick up playoff replacements without modifying the selectable player pool, run `python3 scripts/refresh-roster.py 2026 --kickers-only` and rebuild. The lookup is a roster snapshot. The scorer accepts actual results for other same-team kickers as well.
+The separate scoring lookup in `shared/kickers.mjs` uses the same weekly roster feed. To pick up playoff replacements without modifying the selectable player pool, run `python3 scripts/refresh-roster.py 2026 --kickers-only` and rebuild. The lookup is a roster snapshot.
 
 ### Firebase Hosting
 

@@ -63,15 +63,6 @@
 .bankroll-results b {
   white-space: nowrap;
 }
-.kicker-notice {
-  display: grid;
-  gap: 6px;
-  padding: 12px;
-  background: white;
-  border-radius: 10px;
-  font-size: 14px;
-}
-.kicker-detail,
 .identity small .kicker-detail {
   display: block;
   margin: 4px 0 0;

@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { FileUp, Link2, LockKeyhole, LockKeyholeOpen, Settings2 } from "lucide-react";
 import { clubs } from "../shared/roster.mjs";
-import { parseResults } from "../shared/import.mjs";
+import { parseResults, rosteredKickers } from "../shared/import.mjs";
 import { eliminated, labels } from "./model";
 import { Player, RoundSelect, TeamGrid, useAction } from "./ui";
 import { HostPayments } from "./payments";
-import { Bankroll, KickerDetail } from "./bankroll";
+import { Bankroll } from "./bankroll";
 
 export function Manage({ t, save, invite, athletes, returning, access, disconnect }) {
   const [confirm, setConfirm] = useState(false);
@@ -133,25 +133,30 @@ export function Manage({ t, save, invite, athletes, returning, access, disconnec
     </div>
   );
 }
+function ManualKicking({ team, season }) {
+  const names = rosteredKickers(team, season);
+  return (
+    <>
+      {" · "}
+      <em>Manual entry</em>
+      {names.length > 0 && <span className="kicker-detail">Roster · {names.join(", ")}</span>}
+    </>
+  );
+}
+
 function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
   const [points, set] = useState(restored?.points ?? t.scores[round]);
   const [lost, lose] = useState(
     restored?.lost ?? t.teams.filter((id) => t.eliminations[id] === round),
   );
   const [report, show] = useState("");
-  const [kickers, setKickers] = useState({});
-  function applyScores(scores, contributors) {
-    set((p) => ({ ...p, ...scores }));
-    setKickers((current) => {
-      const next = { ...current };
-      for (const id of Object.keys(scores)) next[id] = contributors?.[id];
-      return next;
-    });
-  }
   const a = useAction();
   const available = athletes
     .filter((p) => !eliminated(t, p.team, round))
     .sort((a, b) => a.team.localeCompare(b.team) || a.name.localeCompare(b.name));
+  // Both import paths share the same selection list. Manual team totals stay
+  // in the draft and standings without using a connector request.
+  const importable = available.filter((p) => p.pos !== "K");
   const field = clubs.filter(
     (c) => t.teams.includes(c.id) && (!t.eliminations[c.id] || t.eliminations[c.id] === round),
   );
@@ -162,12 +167,12 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
     a.run(async () => {
       show("");
       if (file.size > 5e6) throw new Error("Choose a results CSV smaller than 5 MB.");
-      const { scores, unmatched, missing, conflicts, kickers } = parseResults(
+      const { scores, unmatched, missing, conflicts } = parseResults(
         await file.text(),
-        available,
+        importable,
         t.season,
       );
-      applyScores(scores, kickers);
+      set((p) => ({ ...p, ...scores }));
       show(
         Object.keys(scores).length +
           " scores loaded for review · " +
@@ -187,20 +192,22 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
   );
   return (
     <>
-      <Bankroll
-        t={t}
-        round={round}
-        access={access}
-        disconnect={disconnect}
-        players={available}
-        points={points}
-        lost={lost}
-        restored={restored}
-        apply={(scores, contributors) => {
-          applyScores(scores, contributors);
-          show("BankrollSZN scores applied to the draft. Review and publish when ready.");
-        }}
-      />
+      {importable.length > 0 && (
+        <Bankroll
+          t={t}
+          round={round}
+          access={access}
+          disconnect={disconnect}
+          players={importable}
+          points={points}
+          lost={lost}
+          restored={restored}
+          apply={(scores) => {
+            set((p) => ({ ...p, ...scores }));
+            show("BankrollSZN scores applied to the draft. Review and publish when ready.");
+          }}
+        />
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -211,22 +218,26 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
         }}
       >
         <div className="stack pad-search">
-          <p>
-            You can also import a{" "}
-            <a
-              href="https://bankrollszn.com/dfs-results?sport=NFL"
-              target="_blank"
-              rel="noreferrer"
-            >
-              BankrollSZN
-            </a>{" "}
-            results CSV for {labels[round]}. Leave unavailable scores blank.
-          </p>
-          <label className="secondary file">
-            <FileUp />
-            Import BankrollSZN CSV
-            <input type="file" accept=".csv,text/csv" onChange={upload} disabled={a.busy} />
-          </label>
+          {importable.length > 0 && (
+            <>
+              <p>
+                You can also import a{" "}
+                <a
+                  href="https://bankrollszn.com/dfs-results?sport=NFL"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  BankrollSZN
+                </a>{" "}
+                results CSV for {labels[round]}. Leave unavailable scores blank.
+              </p>
+              <label className="secondary file">
+                <FileUp />
+                Import BankrollSZN CSV
+                <input type="file" accept=".csv,text/csv" onChange={upload} disabled={a.busy} />
+              </label>
+            </>
+          )}
           {report && (
             <p role="status" className="callout">
               {report}
@@ -254,11 +265,7 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
           <label className="athlete" key={p.id}>
             <Player
               p={p}
-              detail={
-                (scores[p.id] == null || kickers[p.id]) && (
-                  <KickerDetail pick={p} season={t.season} scorers={kickers[p.id]} />
-                )
-              }
+              detail={p.pos === "K" && <ManualKicking team={p.team} season={t.season} />}
             />
             <input
               aria-label={p.name + " points"}
@@ -267,10 +274,7 @@ function Scoring({ t, round, save, athletes, restored, access, disconnect }) {
               step="0.01"
               placeholder="—"
               value={points[p.id] ?? ""}
-              onChange={(e) => {
-                set({ ...points, [p.id]: e.target.value });
-                if (kickers[p.id]) setKickers({ ...kickers, [p.id]: undefined });
-              }}
+              onChange={(e) => set({ ...points, [p.id]: e.target.value })}
             />
           </label>
         ))}
